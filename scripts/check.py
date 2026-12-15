@@ -105,9 +105,7 @@ def check_versions() -> None:
         "Kibana": es_version,
         "Open WebUI": images["ghcr.io/open-webui/open-webui"],
         "Hermes Agent": images["nousresearch/hermes-agent"],
-        "vLLM": images["vllm/vllm-openai"],
         "opencode": defined["OPENCODE_VERSION"],
-        "kubectl": defined["KUBECTL_VERSION"],
     }
     for path in FILES:
         if path == ROOT / "scripts/download.sh":

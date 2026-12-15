@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # 在可連網的 Debian 13（amd64）機器下載 airgap 套件到 packages/，並打包成 elastic-stack-mcp-airgap-<日期>.tar。見 download.md。
-#   scripts/download.sh                 # 預設群組：project elastic clients debs bin
+#   scripts/download.sh                 # 預設群組：project elastic clients bin
 #   scripts/download.sh clients bin     # 只下載指定群組
-#   scripts/download.sh vllm            # vLLM 只在明確指定時下載
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -12,16 +11,13 @@ DISTROLESS_IMAGE=gcr.io/distroless/cc-debian13:nonroot
 OPEN_WEBUI_IMAGE=ghcr.io/open-webui/open-webui:v0.14.0
 HERMES_IMAGE=nousresearch/hermes-agent:v1.0.1
 OPENCODE_IMAGE=ghcr.io/anomalyco/opencode:1.19.6
-VLLM_IMAGE=vllm/vllm-openai:v0.35.0
 OPENCODE_VERSION=v1.19.6
-KUBECTL_VERSION=v1.37.4
-DEBIAN_PACKAGES=(docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin git python3 curl ca-certificates)
 
 out="$PWD/packages"
 groups=("$@")
-[[ ${#groups[@]} -gt 0 ]] || groups=(project elastic clients debs bin)
+[[ ${#groups[@]} -gt 0 ]] || groups=(project elastic clients bin)
 images_tsv="$out/.images.tsv" # file<TAB>tag<TAB>image id<TAB>repo digest
-mkdir -p "$out"/{images,debs,bin,repo,skills}
+mkdir -p "$out"/{images,bin,repo,skills}
 touch "$images_tsv"
 
 save() { # save <file> <image...>
@@ -67,28 +63,7 @@ clients() {
   save opencode.tar.gz "$OPENCODE_IMAGE"
 }
 
-vllm() { save vllm-openai.tar.gz "$VLLM_IMAGE"; }
-
-debs() {
-  curl -fsSL https://download.docker.com/linux/debian/gpg -o "$out/debs/docker.asc"
-  docker run --rm -v "$out/debs:/out" debian:trixie bash -euc '
-    export DEBIAN_FRONTEND=noninteractive
-    cp /var/lib/dpkg/status /tmp/base-status   # 依賴以乾淨的 Debian 13 為基準計算
-    apt-get update -qq && apt-get install -y -qq ca-certificates >/dev/null
-    echo "deb [arch=amd64 signed-by=/out/docker.asc] https://download.docker.com/linux/debian trixie stable" \
-      > /etc/apt/sources.list.d/docker.list
-    apt-get update -qq && apt-get clean
-    apt-get install -y -qq --download-only -o Dir::State::status=/tmp/base-status "$@" >/dev/null
-    cp /var/cache/apt/archives/*.deb /out/
-    chown -R '"$(id -u):$(id -g)"' /out' _ "${DEBIAN_PACKAGES[@]}"
-  ls "$out/debs" | grep -E '^(docker-ce|containerd)' || true
-}
-
 bin() {
-  local k="$out/bin/kubectl" base="https://dl.k8s.io/release/$KUBECTL_VERSION/bin/linux/amd64"
-  curl -fsSL "$base/kubectl" -o "$k"
-  echo "$(curl -fsSL "$base/kubectl.sha256")  $k" | sha256sum -c --quiet && chmod +x "$k"
-
   local name=opencode-linux-x64.tar.gz
   curl -fsSL "https://github.com/anomalyco/opencode/releases/download/$OPENCODE_VERSION/$name" -o "$out/bin/$name"
   local digest
@@ -99,8 +74,8 @@ bin() {
 
 for g in "${groups[@]}"; do
   case "$g" in
-    project | elastic | clients | vllm | debs | bin) echo "== $g"; "$g" ;;
-    *) echo "unknown group: $g (project elastic clients vllm debs bin)" >&2; exit 2 ;;
+    project | elastic | clients | bin) echo "== $g"; "$g" ;;
+    *) echo "unknown group: $g (project elastic clients bin)" >&2; exit 2 ;;
   esac
 done
 

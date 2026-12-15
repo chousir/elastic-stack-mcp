@@ -2,6 +2,8 @@
 
 聯網端：Debian 13 amd64，需要 Docker、git、python3、curl。離線端：Debian 13 amd64、Docker 29、Compose v5。
 
+Docker、kubectl、vLLM 與模型權重由環境自備，不在套件內。
+
 ## 聯網端
 
 版本只定義在 `scripts/download.sh` 開頭；改版本時同步本表，`es-mcp/scripts/dev.sh test` 會檢查。
@@ -15,17 +17,13 @@
 | Open WebUI | `ghcr.io/open-webui/open-webui:v0.14.0` | ghcr.io | clients | 約 1.5 GB |
 | Hermes Agent | `nousresearch/hermes-agent:v1.0.1` | Docker Hub | clients | 約 1 GB |
 | opencode | `ghcr.io/anomalyco/opencode:1.19.6` | ghcr.io | clients | 約 0.15 GB |
-| vLLM | `vllm/vllm-openai:v0.35.0` | Docker Hub | vllm（需指定） | 約 10 GB |
-| kubectl | `v1.37.4`（官方 sha256 驗證） | dl.k8s.io | bin | 約 60 MB |
 | opencode 執行檔 | `v1.19.6`（GitHub release digest 驗證） | github.com | bin | 約 50 MB |
-| Debian 套件 | docker-ce、docker-ce-cli、containerd.io、docker-buildx-plugin、docker-compose-plugin、git、python3、curl、ca-certificates 與相依 | download.docker.com、deb.debian.org | debs | 約 150 MB |
 
-大小為 gzip 後的估計值，實際以 `MANIFEST` 為準。模型權重不在清單內。
+大小為 gzip 後的估計值，實際以 `MANIFEST` 為準。
 
 ```bash
 git commit -am "…"                  # git bundle 只含已 commit 的內容
-scripts/download.sh                 # 預設：project elastic clients debs bin
-scripts/download.sh vllm            # 另外下載 vLLM
+scripts/download.sh                 # 預設：project elastic clients bin
 scripts/download.sh clients bin     # 只更新指定群組，SHA256SUMS、MANIFEST 與 tar 會重新產生
 ```
 
@@ -34,7 +32,7 @@ scripts/download.sh clients bin     # 只更新指定群組，SHA256SUMS、MANIF
 | 路徑 | 內容 |
 | :--- | :--- |
 | `packages/images/*.tar.gz` | `docker save` 的映像 |
-| `packages/debs/`、`packages/bin/` | Debian 套件與 Docker 金鑰；kubectl、opencode 執行檔 |
+| `packages/bin/` | opencode 執行檔 |
 | `packages/repo/elastic-stack-mcp.bundle` | git repo（含歷史） |
 | `packages/skills/*.zip` | 每個 skill 一個 zip，可匯入 Open WebUI |
 | `packages/verify-offline.sh` | 離線驗證腳本 |
@@ -50,9 +48,6 @@ scripts/download.sh clients bin     # 只更新指定群組，SHA256SUMS、MANIF
 sha256sum -c elastic-stack-mcp-airgap-<日期>.tar.sha256
 tar -xf elastic-stack-mcp-airgap-<日期>.tar && cd packages
 
-sudo apt-get install -y ./debs/*.deb            # 乾淨的 Debian 13 才需要
-sudo usermod -aG docker "$USER"                 # 重新登入後生效
-sudo install -m 0755 bin/kubectl /usr/local/bin/kubectl
 tar -xzf bin/opencode-linux-x64.tar.gz && sudo install -m 0755 opencode /usr/local/bin/opencode
 
 for f in images/*.tar.gz; do docker load < "$f"; done

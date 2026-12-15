@@ -41,7 +41,7 @@ Rust crates（鎖定在 `es-mcp/Cargo.lock`）：
 | :--- | :--- | :--- |
 | Elasticsearch / Kibana | 9.4.2，Basic | 資料來源；es-mcp 只用唯讀 API key（`"cluster": []`） |
 | ECK | 依現有環境 | CA：`<cluster>-es-http-certs-public` |
-| Kubernetes、kubectl | kubectl v1.37.4 | 部署 HTTP 模式 |
+| Kubernetes、kubectl | 依現有環境 | 部署 HTTP 模式 |
 | Open WebUI | v0.14.0 | 分析師介面（HTTP） |
 | opencode | 1.19.6 | 工程師 client（stdio 或 HTTP） |
 | Hermes Agent | v1.0.1 | 排程 client（HTTP 或 stdio） |
