@@ -51,7 +51,7 @@ Rust crates（鎖定在 `es-mcp/Cargo.lock`）：
 
 ## 流程
 
-1. 聯網端：`scripts/download.sh` 產生 `packages/` 與 `elastic-stack-mcp-airgap-<日期>.tar`（[download.md](download.md)）。
-2. 離線端：匯入、設定、`verify-offline.sh` 驗證（[download.md](download.md)）。
+1. 聯網端：`scripts/download.sh` 建置 `es-mcp:dev`（執行用）與 `es-mcp:deps`（離線重建用），連同其他映像產生 `packages/` 與 `elastic-stack-mcp-airgap-<日期>.tar`（[download.md](download.md)）。
+2. 離線端：`docker load` 後直接使用 `es-mcp:dev`，不需建置；設定後以 `verify-offline.sh` 驗證（[download.md](download.md)）。改程式碼才需重建：`ES_MCP_OFFLINE=1 es-mcp/scripts/dev.sh image`。
 3. 依 [docs/real-env-adaptation.md](docs/real-env-adaptation.md) 建立 API key、確認 mapping，部署 es-mcp（[es-mcp/README.md](es-mcp/README.md)）。
 4. 設定 client：[clients/opencode](clients/opencode/README.md)、[clients/open-webui](clients/open-webui/README.md)、[clients/hermes](clients/hermes/README.md)。

@@ -6,6 +6,8 @@ Docker、kubectl、vLLM 與模型權重由環境自備，不在套件內。
 
 ## 聯網端
 
+`project` 群組會在本機 `docker build` 出 `es-mcp:dev`（執行用）與 `es-mcp:deps`（離線重建用），離線端不需建置。
+
 版本只定義在 `scripts/download.sh` 開頭；改版本時同步本表，`es-mcp/scripts/dev.sh test` 會檢查。
 
 | 元件 | 版本／映像 | 來源 | 群組 | 估計大小 |
