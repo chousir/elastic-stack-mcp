@@ -1,0 +1,72 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: es-mcp
+spec:
+  replicas: 2 # stateless MCP transport: no session affinity needed
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: es-mcp
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: es-mcp
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: /metrics
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: es-mcp
+          image: es-mcp
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: ES_URL
+              value: https://soc-es-http.elastic.svc:9200 # CHANGE: ECK <cluster>-es-http service
+            - name: ES_API_KEY_FILE
+              value: /run/secrets/es/api-key
+            - name: ES_CA_CERT
+              value: /run/secrets/es-ca/ca.crt
+            - name: ES_MCP_CLIENT_TOKENS_FILE
+              value: /run/secrets/clients/tokens
+            - name: ES_MCP_ALLOWED_HOSTS # CHANGE: every Host clients use to reach /mcp
+              value: es-mcp,es-mcp.soc,es-mcp.soc.svc,es-mcp.soc.svc.cluster.local
+          volumeMounts:
+            - { name: config, mountPath: /etc/es-mcp, readOnly: true }
+            - { name: es-api-key, mountPath: /run/secrets/es, readOnly: true }
+            - { name: es-ca, mountPath: /run/secrets/es-ca, readOnly: true }
+            - { name: client-tokens, mountPath: /run/secrets/clients, readOnly: true }
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 20
+          resources:
+            requests: { cpu: 250m, memory: 128Mi }
+            limits: { cpu: "1", memory: 256Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+      volumes:
+        - name: config
+          configMap:
+            name: es-mcp-config
+        - name: es-api-key
+          secret:
+            secretName: es-mcp-es-key # key: api-key
+        - name: es-ca
+          secret:
+            secretName: soc-es-http-certs-public # CHANGE: ECK <cluster>-es-http-certs-public (copied into this namespace)
+        - name: client-tokens
+          secret:
+            secretName: es-mcp-client-tokens # key: tokens

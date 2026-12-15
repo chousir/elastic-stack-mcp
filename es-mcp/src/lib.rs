@@ -1,0 +1,62 @@
+//! es-mcp: guarded MCP access to Suricata 8 EVE data in Elasticsearch 9.4.
+
+pub mod audit;
+pub mod auth;
+pub mod config;
+pub mod es_client;
+pub mod esql_guard;
+pub mod formatter;
+pub mod mcp;
+pub mod timewin;
+pub mod tools;
+
+use std::sync::Arc;
+
+use axum::{Router, middleware, routing::get};
+use metrics_exporter_prometheus::PrometheusHandle;
+use rmcp::transport::streamable_http_server::{
+    StreamableHttpServerConfig, StreamableHttpService, session::never::NeverSessionManager,
+};
+use tokio_util::sync::CancellationToken;
+
+use crate::{
+    auth::TokenStore,
+    mcp::{AppState, SocMcp},
+};
+
+/// Builds the HTTP app: `/mcp` (bearer-protected), `/healthz` (open, for probes)
+/// and, when a Prometheus recorder is installed, `/metrics`.
+///
+/// The MCP transport runs stateless with plain JSON responses, so any replica
+/// can answer any request and no session affinity is needed behind a Service.
+pub fn build_router(
+    state: Arc<AppState>,
+    tokens: Arc<TokenStore>,
+    allowed_hosts: Vec<String>,
+    shutdown: CancellationToken,
+    metrics: Option<PrometheusHandle>,
+) -> Router {
+    let config = StreamableHttpServerConfig::default()
+        .with_legacy_session_mode(false)
+        .with_json_response(true)
+        .with_sse_keep_alive(None)
+        .with_allowed_hosts(allowed_hosts)
+        .with_cancellation_token(shutdown);
+    let service = StreamableHttpService::new(
+        move || Ok(SocMcp::new(state.clone())),
+        Arc::new(NeverSessionManager::default()),
+        config,
+    );
+
+    let mcp = Router::new()
+        .route_service("/mcp", service)
+        .route_layer(middleware::from_fn_with_state(tokens, auth::require_bearer));
+
+    let mut router = Router::new()
+        .route("/healthz", get(|| async { "ok" }))
+        .merge(mcp);
+    if let Some(handle) = metrics {
+        router = router.route("/metrics", get(move || std::future::ready(handle.render())));
+    }
+    router
+}

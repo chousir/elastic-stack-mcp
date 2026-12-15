@@ -1,0 +1,21 @@
+# kubectl apply -k .   (edit the values marked CHANGE first; create the Secrets as in README)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: soc # CHANGE: namespace for es-mcp
+labels:
+  - pairs:
+      app.kubernetes.io/name: es-mcp
+    includeSelectors: false # selectors are explicit: NetworkPolicy peers must keep their own labels
+    includeTemplates: true
+resources:
+  - k8s/deployment.yaml
+  - k8s/service.yaml
+  - k8s/networkpolicy.yaml
+configMapGenerator:
+  - name: es-mcp-config
+    files:
+      - config/protocols.yaml
+images:
+  - name: es-mcp
+    newName: registry.example.internal/soc/es-mcp # CHANGE
+    newTag: 0.1.0

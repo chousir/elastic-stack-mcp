@@ -1,0 +1,30 @@
+[package]
+name = "es-mcp"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "MCP server exposing guarded, read-mostly access to Suricata 8 EVE data in Elasticsearch 9.4"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+# rmcp 3 pulls in chrono by default (RUSTSEC-2026-0543); list only what we use.
+rmcp = { version = "3.13", default-features = false, features = ["base64", "macros", "server", "transport-streamable-http-server"] }
+axum = "0.8"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "time", "sync"] }
+tokio-util = "0.7"
+reqwest = { version = "0.13", features = ["json", "query"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml_ng = "0.10"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+anyhow = "1"
+thiserror = "2"
+subtle = "2.6"
+jiff = { version = "1", features = ["tzdb-bundle-always"] }
+metrics = "0.25"
+metrics-exporter-prometheus = { version = "0.19", default-features = false }
+
+[dev-dependencies]
+wiremock = "0.6"

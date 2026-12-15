@@ -1,0 +1,15 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "soc-es": {
+      "type": "remote",
+      "url": "https://es-mcp.soc.example/mcp",
+      "oauth": false,
+      "headers": { "Authorization": "Bearer {env:ES_MCP_TOKEN}" },
+      "enabled": true,
+      "timeout": 60000
+    }
+  },
+  "share": "disabled",
+  "autoupdate": false
+}
