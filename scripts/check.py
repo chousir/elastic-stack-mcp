@@ -8,7 +8,7 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SKIP_DIRS = {".git", "target", "packages", "node_modules"}
-TEXT_SUFFIXES = {".md", ".rs", ".sh", ".py", ".yaml", ".yml", ".json", ".toml", ""}
+TEXT_SUFFIXES = {".md", ".html", ".rs", ".sh", ".py", ".yaml", ".yml", ".json", ".toml", ""}
 SKILL_MAX_LINES = 150
 REMOVED_PATHS = [r"soc-skills", r"soc-(?:data-catalog|esql-patterns|alert-triage|protocol-hunting)", r"(?<![\w-])eval/", r"mini-eval", r"suricata_ai_agent_elasticsearch"]
 GENERIC_SKILL_FORBIDDEN = [
@@ -64,7 +64,7 @@ def registered_tools() -> set[str]:
 
 
 def check_dependencies_documented() -> None:
-    readme = read("README.md")
+    readme = read("es-mcp/README.md")
     names, section = [], None
     for line in read("es-mcp/Cargo.toml").splitlines():
         if line.startswith("["):
@@ -75,10 +75,10 @@ def check_dependencies_documented() -> None:
                 names.append(m.group(1))
     for name in names:
         if not re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", readme):
-            errors.append(f"README.md: Rust 相依 `{name}` 沒有列在相依表（Cargo.toml 有）")
+            errors.append(f"es-mcp/README.md: Rust 相依 `{name}` 沒有列在相依表（Cargo.toml 有）")
     rust = re.search(r"ARG RUST_VERSION=(\S+)", read("es-mcp/Dockerfile")).group(1)
     if f"rust:{rust}-slim-trixie" not in readme:
-        errors.append(f"README.md: 相依表的 Rust 映像要寫成 `rust:{rust}-slim-trixie`（Dockerfile）")
+        errors.append(f"es-mcp/README.md: 相依表的 Rust 映像要寫成 `rust:{rust}-slim-trixie`（Dockerfile）")
 
 
 def check_env_documented() -> None:

@@ -1,6 +1,28 @@
 # es-mcp
 
-查詢 Elasticsearch 9.4 中 Suricata 8 EVE 資料的 MCP Server（Rust），唯讀、附護欄。相依與 airgap 流程見 [../README.md](../README.md)。
+查詢 Elasticsearch 9.4 中 Suricata 8 EVE 資料的 MCP Server（Rust），唯讀、附護欄。使用流程見 [../README.md](../README.md)。
+
+## 相依
+
+| 相依 | 版本 | 用途 |
+| :--- | :--- | :--- |
+| Docker Engine（BuildKit）與 Compose | Docker 29、Compose v5 | 建置、測試、e2e |
+| `rust:1.100-slim-trixie` | Rust 1.100 | 編譯環境，產生 `es-mcp:deps` |
+| `gcr.io/distroless/cc-debian13:nonroot` | Debian 13 | 執行映像基底 |
+| `docker.elastic.co/elasticsearch/elasticsearch:9.4.2` | 9.4.2 | e2e |
+| bash、git、curl、python3（標準函式庫） | Debian 13 內附 | 腳本與 `scripts/check.py` |
+
+Rust crates（鎖定在 `Cargo.lock`）：
+
+| 用途 | crates |
+| :--- | :--- |
+| MCP 與 HTTP | rmcp 3（stdio、Streamable HTTP；關閉 chrono）、axum 0.8、tokio、tokio-util |
+| 連 Elasticsearch | reqwest 0.13（rustls） |
+| 設定與資料格式 | serde、serde_json、serde_yaml_ng |
+| 時間 | jiff |
+| log、錯誤、指標 | tracing、tracing-subscriber、anyhow、thiserror、metrics、metrics-exporter-prometheus |
+| token 比對 | subtle |
+| 測試 | wiremock |
 
 ## 建置與測試（一律在 Docker 內）
 
