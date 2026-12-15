@@ -13,20 +13,32 @@ use serde::Deserialize;
 
 use rmcp::schemars::{self, JsonSchema};
 
-use crate::{auth::TokenStore, timewin::Length};
+use crate::{
+    auth::{TokenStore, is_client_name},
+    timewin::Length,
+};
 
 const DEFAULT_LISTEN: &str = "0.0.0.0:8080";
 const DEFAULT_CONFIG_DIR: &str = "/etc/es-mcp";
 const DEFAULT_ALLOWED_HOSTS: &str = "localhost,127.0.0.1,::1";
 const DEFAULT_ES_TIMEOUT_SECS: u64 = 30;
+const DEFAULT_STDIO_CLIENT: &str = "stdio";
 
 pub struct AppConfig {
-    pub listen: SocketAddr,
-    /// `Host` header allowlist enforced by the MCP transport (DNS-rebinding guard).
-    pub allowed_hosts: Vec<String>,
+    pub transport: Transport,
     pub es: EsConfig,
-    pub tokens: TokenStore,
     pub catalog: Catalog,
+}
+
+pub enum Transport {
+    Http {
+        listen: SocketAddr,
+        /// `Host` header allowlist enforced by the MCP transport (DNS-rebinding guard).
+        allowed_hosts: Vec<String>,
+        tokens: TokenStore,
+    },
+    /// One client over stdin/stdout; `client_name` labels its audit records.
+    Stdio { client_name: String },
 }
 
 #[derive(Clone)]
@@ -58,7 +70,7 @@ pub struct Catalog {
     #[serde(default)]
     pub limits: Limits,
     pub protocols: BTreeMap<String, ProtocolDef>,
-    /// ECS field name → native EVE field name (guardrail G3).
+    /// ECS field name → native EVE field name.
     #[serde(default)]
     pub ecs_aliases: BTreeMap<String, String>,
     /// Fields `pivot_entity_summary` matches per entity type (ip, domain, email, sid).
@@ -99,7 +111,7 @@ impl EntityType {
     }
 }
 
-/// Query budgets (guardrails G2, G4, G5, G6).
+/// Query budgets.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Limits {
@@ -313,21 +325,14 @@ fn is_ident(s: &str) -> bool {
 impl AppConfig {
     /// Reads configuration from the environment (variables listed in README.md).
     pub fn from_env() -> Result<Self> {
-        let listen = env_or("ES_MCP_LISTEN", DEFAULT_LISTEN)
-            .parse()
-            .context("ES_MCP_LISTEN is not a socket address")?;
-
-        let allowed_hosts = parse_list(&env_or("ES_MCP_ALLOWED_HOSTS", DEFAULT_ALLOWED_HOSTS));
-        ensure!(
-            !allowed_hosts.is_empty(),
-            "ES_MCP_ALLOWED_HOSTS must not be empty"
-        );
+        let transport = match env_or("ES_MCP_TRANSPORT", "http").trim() {
+            "http" => Transport::http_from_env()?,
+            "stdio" => Transport::stdio_from_env()?,
+            other => bail!("ES_MCP_TRANSPORT must be http or stdio, got {other:?}"),
+        };
 
         let config_dir = PathBuf::from(env_or("ES_MCP_CONFIG_DIR", DEFAULT_CONFIG_DIR));
         let catalog = Catalog::load(&config_dir.join("protocols.yaml"))?;
-
-        let tokens_path = required_env("ES_MCP_CLIENT_TOKENS_FILE")?;
-        let tokens = TokenStore::from_file(Path::new(&tokens_path))?;
 
         let es = EsConfig {
             url: required_env("ES_URL")?.trim_end_matches('/').to_owned(),
@@ -350,12 +355,39 @@ impl AppConfig {
         check_es_url(&es.url, env_flag("ES_MCP_ALLOW_INSECURE_HTTP"))?;
 
         Ok(Self {
-            listen,
-            allowed_hosts,
+            transport,
             es,
-            tokens,
             catalog,
         })
+    }
+}
+
+impl Transport {
+    fn http_from_env() -> Result<Self> {
+        let listen = env_or("ES_MCP_LISTEN", DEFAULT_LISTEN)
+            .parse()
+            .context("ES_MCP_LISTEN is not a socket address")?;
+        let allowed_hosts = parse_list(&env_or("ES_MCP_ALLOWED_HOSTS", DEFAULT_ALLOWED_HOSTS));
+        ensure!(
+            !allowed_hosts.is_empty(),
+            "ES_MCP_ALLOWED_HOSTS must not be empty"
+        );
+        let tokens_path = required_env("ES_MCP_CLIENT_TOKENS_FILE")?;
+        let tokens = TokenStore::from_file(Path::new(&tokens_path))?;
+        Ok(Self::Http {
+            listen,
+            allowed_hosts,
+            tokens,
+        })
+    }
+
+    fn stdio_from_env() -> Result<Self> {
+        let client_name = env_or("ES_MCP_CLIENT_NAME", DEFAULT_STDIO_CLIENT);
+        ensure!(
+            is_client_name(&client_name),
+            "ES_MCP_CLIENT_NAME must be [A-Za-z0-9._-]+"
+        );
+        Ok(Self::Stdio { client_name })
     }
 }
 

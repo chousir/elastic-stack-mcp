@@ -1,4 +1,4 @@
-//! Static checks on model-written ES|QL (guardrails G1, G3, G4).
+//! Static checks on model-written ES|QL.
 //!
 //! This is not an ES|QL parser. A small lexer splits the query into
 //! top-level pipe-separated commands (pipes inside parentheses, strings and

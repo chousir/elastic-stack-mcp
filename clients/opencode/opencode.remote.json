@@ -3,7 +3,7 @@
   "mcp": {
     "soc-es": {
       "type": "remote",
-      "url": "https://es-mcp.soc.example/mcp",
+      "url": "{env:ES_MCP_URL}",
       "oauth": false,
       "headers": { "Authorization": "Bearer {env:ES_MCP_TOKEN}" },
       "enabled": true,

@@ -1,0 +1,7 @@
+mcp_servers:
+  soc_es:
+    url: "http://es-mcp.soc.svc:8080/mcp"
+    headers:
+      Authorization: "Bearer ${ES_MCP_TOKEN}"
+    timeout: 120
+    connect_timeout: 30

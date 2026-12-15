@@ -28,7 +28,8 @@ services:
     environment:
       ES_E2E_URL: http://elasticsearch:9200
       ES_E2E_PASSWORD: e2e-elastic-password
-      SOC_SKILLS_DIR: /soc-skills
+      ESQL_DOCS_DIR: /docs
     volumes:
-      - ../../soc-skills:/soc-skills:ro # every esql block in the skills is executed
+      - ../../skills:/docs/skills:ro
+      - ../../pipelines:/docs/pipelines:ro
     command: ["cargo", "test", "--offline", "--locked", "--test", "e2e", "--", "--nocapture", "--test-threads=1"]

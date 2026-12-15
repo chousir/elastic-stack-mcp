@@ -4,3 +4,4 @@ target/
 *.pem
 .env
 packages/
+elastic-stack-mcp-airgap-*.tar*

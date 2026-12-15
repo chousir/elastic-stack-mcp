@@ -1,14 +1,23 @@
-use std::sync::Arc;
+use std::{net::SocketAddr, sync::Arc};
 
 use anyhow::{Context, Result};
-use es_mcp::{build_router, config::AppConfig, es_client::EsClient, mcp::AppState};
+use es_mcp::{
+    auth::TokenStore,
+    build_router,
+    config::{AppConfig, Transport},
+    es_client::EsClient,
+    mcp::AppState,
+    serve_stdio,
+};
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    // stdout carries JSON-RPC in stdio mode, so every log line goes to stderr.
     tracing_subscriber::fmt()
         .json()
+        .with_writer(std::io::stderr)
         .with_env_filter(
             // rmcp logs every stateless request's lifecycle at INFO; keep it at WARN.
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info,rmcp=warn")),
@@ -18,36 +27,59 @@ async fn main() -> Result<()> {
 
     let config = AppConfig::from_env()?;
     let es = EsClient::new(&config.es, &config.catalog.limits)?;
-    let metrics = metrics_exporter_prometheus::PrometheusBuilder::new()
-        .install_recorder()
-        .context("installing Prometheus recorder")?;
     tracing::info!(
-        listen = %config.listen,
         es_url = %config.es.url,
         protocols = %config.catalog.protocol_names(),
         time_field = %config.catalog.time_field,
-        clients = config.tokens.len(),
-        allowed_hosts = ?config.allowed_hosts,
         "starting es-mcp {}",
         env!("CARGO_PKG_VERSION")
     );
-
-    let shutdown = CancellationToken::new();
     let state = Arc::new(AppState {
         es,
         catalog: config.catalog,
     });
+
+    match config.transport {
+        Transport::Stdio { client_name } => {
+            tracing::info!(transport = "stdio", client = %client_name, "serving");
+            serve_stdio(state, &client_name).await
+        }
+        Transport::Http {
+            listen,
+            allowed_hosts,
+            tokens,
+        } => serve_http(state, listen, allowed_hosts, tokens).await,
+    }
+}
+
+async fn serve_http(
+    state: Arc<AppState>,
+    listen: SocketAddr,
+    allowed_hosts: Vec<String>,
+    tokens: TokenStore,
+) -> Result<()> {
+    let metrics = metrics_exporter_prometheus::PrometheusBuilder::new()
+        .install_recorder()
+        .context("installing Prometheus recorder")?;
+    tracing::info!(
+        transport = "http",
+        %listen,
+        clients = tokens.len(),
+        allowed_hosts = ?allowed_hosts,
+        "serving"
+    );
+
+    let shutdown = CancellationToken::new();
     let app = build_router(
         state,
-        Arc::new(config.tokens),
-        config.allowed_hosts,
+        Arc::new(tokens),
+        allowed_hosts,
         shutdown.child_token(),
         Some(metrics),
     );
-
-    let listener = tokio::net::TcpListener::bind(config.listen)
+    let listener = tokio::net::TcpListener::bind(listen)
         .await
-        .with_context(|| format!("binding {}", config.listen))?;
+        .with_context(|| format!("binding {listen}"))?;
     tokio::spawn({
         let shutdown = shutdown.clone();
         async move {

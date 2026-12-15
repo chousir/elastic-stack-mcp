@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# 在可連網的 Debian 13（amd64）機器執行，把 airgap 環境需要的檔案下載到 packages/。說明見 download.md。
+# 在可連網的 Debian 13（amd64）機器下載 airgap 套件到 packages/，並打包成 elastic-stack-mcp-airgap-<日期>.tar。見 download.md。
 #   scripts/download.sh                 # 預設群組：project elastic clients debs bin
 #   scripts/download.sh clients bin     # 只下載指定群組
-#   scripts/download.sh vllm            # vLLM 映像很大（約 20 GB），只在明確指定時下載
+#   scripts/download.sh vllm            # vLLM 只在明確指定時下載
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# 版本：修改時要同步 download.md（scripts/check.py 會檢查）
+# 版本只定義在這裡（scripts/check.py 檢查其他檔案一致）
 ELASTICSEARCH_IMAGE=docker.elastic.co/elasticsearch/elasticsearch:9.4.2
 DISTROLESS_IMAGE=gcr.io/distroless/cc-debian13:nonroot
 OPEN_WEBUI_IMAGE=ghcr.io/open-webui/open-webui:v0.14.0
@@ -20,7 +20,9 @@ DEBIAN_PACKAGES=(docker-ce docker-ce-cli containerd.io docker-buildx-plugin dock
 out="$PWD/packages"
 groups=("$@")
 [[ ${#groups[@]} -gt 0 ]] || groups=(project elastic clients debs bin)
+images_tsv="$out/.images.tsv" # file<TAB>tag<TAB>image id<TAB>repo digest
 mkdir -p "$out"/{images,debs,bin,repo,skills}
+touch "$images_tsv"
 
 save() { # save <file> <image...>
   local file=$1; shift
@@ -29,6 +31,13 @@ save() { # save <file> <image...>
   done
   echo "save $file: $*"
   docker save "$@" | gzip > "$out/images/$file"
+  grep -v "^images/$file"$'\t' "$images_tsv" > "$images_tsv.new" || true
+  for image in "$@"; do
+    printf 'images/%s\t%s\t%s\t%s\n' "$file" "$image" \
+      "$(docker image inspect -f '{{.Id}}' "$image")" \
+      "$(docker image inspect -f '{{if .RepoDigests}}{{index .RepoDigests 0}}{{else}}-{{end}}' "$image")" >> "$images_tsv.new"
+  done
+  mv "$images_tsv.new" "$images_tsv"
 }
 
 project() {
@@ -37,10 +46,12 @@ project() {
   (cd es-mcp && docker build --target deps -t es-mcp:deps . && docker build -t es-mcp:dev .)
   save es-mcp.tar.gz es-mcp:dev es-mcp:deps "$DISTROLESS_IMAGE"
   git bundle create "$out/repo/elastic-stack-mcp.bundle" --all
-  python3 -I - soc-skills "$out/skills" <<'PY'
+  cp scripts/verify-offline.sh "$out/verify-offline.sh"
+  rm -f "$out"/skills/*.zip
+  python3 -I - skills "$out/skills" <<'PY'
 import pathlib, sys, zipfile
 src, dst = map(pathlib.Path, sys.argv[1:3])
-for skill in sorted(p for p in src.glob("soc-*") if (p / "SKILL.md").is_file()):
+for skill in sorted(p for p in src.iterdir() if (p / "SKILL.md").is_file()):
     with zipfile.ZipFile(dst / f"{skill.name}.zip", "w", zipfile.ZIP_DEFLATED) as z:
         for f in sorted(skill.rglob("*")):
             if f.is_file():
@@ -93,5 +104,17 @@ for g in "${groups[@]}"; do
   esac
 done
 
-(cd "$out" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
-du -sh "$out"/* 2>/dev/null
+cd "$out"
+find . -type f ! -name SHA256SUMS ! -name MANIFEST ! -name .images.tsv -printf '%P\0' | sort -z | xargs -0 sha256sum > SHA256SUMS
+{
+  printf '# elastic-stack-mcp airgap %s (git %s)\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(git -C .. rev-parse --short HEAD)"
+  printf '# file\t<path>\t<bytes>\n# image\t<file>\t<tag>\t<image id>\t<repo digest>\n'
+  find . -type f ! -name MANIFEST ! -name SHA256SUMS ! -name .images.tsv -printf 'file\t%P\t%s\n' | sort
+  sed 's/^/image\t/' .images.tsv | sort
+} > MANIFEST
+sha256sum MANIFEST >> SHA256SUMS
+
+tarball="elastic-stack-mcp-airgap-$(date +%Y%m%d).tar"
+tar -cf "../$tarball" --exclude=.images.tsv -C .. packages
+(cd .. && sha256sum "$tarball" > "$tarball.sha256")
+du -sh ./* "../$tarball"

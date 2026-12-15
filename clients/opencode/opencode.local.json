@@ -1,0 +1,23 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "soc-es": {
+      "type": "local",
+      "command": [
+        "docker", "run", "-i", "--rm",
+        "-v", "{env:ES_MCP_SECRETS_DIR}/es-api-key:/run/secrets/es-api-key:ro",
+        "-v", "{env:ES_MCP_SECRETS_DIR}/ca.crt:/run/secrets/ca.crt:ro",
+        "-e", "ES_API_KEY_FILE=/run/secrets/es-api-key",
+        "-e", "ES_CA_CERT=/run/secrets/ca.crt",
+        "-e", "ES_URL={env:ES_URL}",
+        "-e", "ES_MCP_TRANSPORT=stdio",
+        "-e", "ES_MCP_CLIENT_NAME=opencode-{env:USER}",
+        "es-mcp:dev"
+      ],
+      "enabled": true,
+      "timeout": 60000
+    }
+  },
+  "share": "disabled",
+  "autoupdate": false
+}

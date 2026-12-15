@@ -12,10 +12,17 @@ pub mod tools;
 
 use std::sync::Arc;
 
+use anyhow::{Context, Result};
 use axum::{Router, middleware, routing::get};
 use metrics_exporter_prometheus::PrometheusHandle;
-use rmcp::transport::streamable_http_server::{
-    StreamableHttpServerConfig, StreamableHttpService, session::never::NeverSessionManager,
+use rmcp::{
+    ServiceExt,
+    transport::{
+        io::stdio,
+        streamable_http_server::{
+            StreamableHttpServerConfig, StreamableHttpService, session::never::NeverSessionManager,
+        },
+    },
 };
 use tokio_util::sync::CancellationToken;
 
@@ -59,4 +66,17 @@ pub fn build_router(
         router = router.route("/metrics", get(move || std::future::ready(handle.render())));
     }
     router
+}
+
+/// Serves one MCP client over stdin/stdout until stdin closes.
+pub async fn serve_stdio(state: Arc<AppState>, client: &str) -> Result<()> {
+    let service = SocMcp::with_client(state, client)
+        .serve(stdio())
+        .await
+        .context("MCP initialization over stdio failed")?;
+    service
+        .waiting()
+        .await
+        .context("stdio MCP service failed")?;
+    Ok(())
 }

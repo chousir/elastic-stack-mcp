@@ -17,6 +17,13 @@ use subtle::ConstantTimeEq;
 /// Shortest token accepted at startup; shorter secrets are guessable.
 const MIN_TOKEN_LEN: usize = 32;
 
+pub fn is_client_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
 /// Name of the authenticated client, inserted into request extensions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientIdentity(pub Arc<str>);
@@ -40,10 +47,7 @@ impl TokenStore {
             };
             let (name, token) = (name.trim(), token.trim());
             ensure!(
-                !name.is_empty()
-                    && name
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)),
+                is_client_name(name),
                 "line {lineno}: client name must be [A-Za-z0-9._-]+"
             );
             ensure!(

@@ -33,16 +33,25 @@ pub struct AppState {
     pub catalog: Catalog,
 }
 
-/// The MCP server. One instance is created per HTTP request (stateless mode),
-/// so it only holds an `Arc` to the shared state.
+/// The MCP server. Over HTTP one instance is created per request (stateless
+/// mode) and the caller is the bearer-token identity; over stdio there is one
+/// instance and `client` names the caller.
 #[derive(Clone)]
 pub struct SocMcp {
     state: Arc<AppState>,
+    client: Arc<str>,
 }
 
 impl SocMcp {
     pub fn new(state: Arc<AppState>) -> Self {
-        Self { state }
+        Self::with_client(state, "unknown")
+    }
+
+    pub fn with_client(state: Arc<AppState>, client: &str) -> Self {
+        Self {
+            state,
+            client: Arc::from(client),
+        }
     }
 }
 
@@ -60,7 +69,7 @@ impl SocMcp {
     ) -> CallToolResult {
         let started = Instant::now();
         let result = catalog::run(&self.state.es, &self.state.catalog, &params).await;
-        finish(&ctx, catalog::NAME, &params, started, result)
+        finish(&ctx, &self.client, catalog::NAME, &params, started, result)
     }
 
     #[tool(
@@ -81,7 +90,7 @@ impl SocMcp {
             Timestamp::now(),
         )
         .await;
-        finish(&ctx, values::NAME, &params, started, result)
+        finish(&ctx, &self.client, values::NAME, &params, started, result)
     }
 
     #[tool(
@@ -102,7 +111,7 @@ impl SocMcp {
             Timestamp::now(),
         )
         .await;
-        finish(&ctx, esql::NAME, &params, started, result)
+        finish(&ctx, &self.client, esql::NAME, &params, started, result)
     }
 
     #[tool(
@@ -123,7 +132,14 @@ impl SocMcp {
             Timestamp::now(),
         )
         .await;
-        finish(&ctx, correlation::CORRELATE_NAME, &params, started, result)
+        finish(
+            &ctx,
+            &self.client,
+            correlation::CORRELATE_NAME,
+            &params,
+            started,
+            result,
+        )
     }
 
     #[tool(
@@ -144,7 +160,14 @@ impl SocMcp {
             Timestamp::now(),
         )
         .await;
-        finish(&ctx, correlation::PIVOT_NAME, &params, started, result)
+        finish(
+            &ctx,
+            &self.client,
+            correlation::PIVOT_NAME,
+            &params,
+            started,
+            result,
+        )
     }
 }
 
@@ -165,12 +188,13 @@ impl ServerHandler for SocMcp {}
 /// `isError: true` (not protocol errors) so the model can read and correct them.
 fn finish(
     ctx: &RequestContext<RoleServer>,
+    fallback_client: &Arc<str>,
     tool: &'static str,
     params: &impl Serialize,
     started: Instant,
     result: Result<ToolOutput, ToolError>,
 ) -> CallToolResult {
-    let client = client_name(ctx);
+    let client = client_name(ctx, fallback_client);
     let args = serde_json::to_value(params).unwrap_or_default();
     let elapsed = started.elapsed();
     metrics::histogram!("es_mcp_tool_duration_seconds", "tool" => tool)
@@ -221,11 +245,10 @@ fn finish(
     call_result
 }
 
-/// Client name set by the bearer-token middleware.
-fn client_name(ctx: &RequestContext<RoleServer>) -> Arc<str> {
+/// Client name set by the bearer-token middleware, else the instance's own.
+fn client_name(ctx: &RequestContext<RoleServer>, fallback: &Arc<str>) -> Arc<str> {
     ctx.extensions
         .get::<Parts>()
         .and_then(|parts| parts.extensions.get::<ClientIdentity>())
-        .map(|id| id.0.clone())
-        .unwrap_or_else(|| Arc::from("unknown"))
+        .map_or_else(|| fallback.clone(), |id| id.0.clone())
 }

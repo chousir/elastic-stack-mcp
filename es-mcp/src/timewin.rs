@@ -1,4 +1,4 @@
-//! Time windows (guardrail G2).
+//! Time windows.
 //!
 //! The model never writes time conditions itself: tools take a window as
 //! parameters and the server turns it into an Elasticsearch range `filter`,

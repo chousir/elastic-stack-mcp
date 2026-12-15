@@ -1,102 +1,118 @@
-# 下載本案所需套件（airgap 用）
+# airgap 下載與離線驗證
 
-在**可連網**的 Debian 13（amd64）機器執行 `scripts/download.sh`，所有檔案會下載到 `packages/`，整個資料夾再搬進 airgap 環境。
-`packages/` 已列入 `.gitignore`，不會進 git。
+聯網端：Debian 13 amd64，需要 Docker、git、python3、curl。離線端：Debian 13 amd64、Docker 29、Compose v5。
 
-前提：可連網的機器上要有 Docker、git、python3、curl。
+## 聯網端
 
-## 版本（2026-12-11 查詢官方 registry／release 確認為最新）
+版本只定義在 `scripts/download.sh` 開頭；改版本時同步本表，`es-mcp/scripts/dev.sh test` 會檢查。
 
-| 元件 | 版本／映像 | 群組 | 用途 |
-| :--- | :--- | :--- | :--- |
-| es-mcp | `es-mcp:dev`、`es-mcp:deps`（本機建置，Rust 1.100） | project | MCP Server；`deps` 供 airgap 內離線重新建置 |
-| distroless 基底 | `gcr.io/distroless/cc-debian13:nonroot` | project | es-mcp 執行映像的基底 |
-| Elasticsearch | `docker.elastic.co/elasticsearch/elasticsearch:9.4.2` | elastic | 只給 e2e 測試用，版本對齊正式叢集 9.4.2 |
-| Open WebUI | `ghcr.io/open-webui/open-webui:v0.14.0` | clients | 分析師介面 |
-| Hermes Agent | `nousresearch/hermes-agent:v1.0.1` | clients | 排程分析 |
-| opencode | `ghcr.io/anomalyco/opencode:1.19.6`，另含單一執行檔 `v1.19.6` | clients、bin | 工程師 client（見 `docs/opencode.md`） |
-| vLLM | `vllm/vllm-openai:v0.35.0` | vllm | 推論服務（約 20 GB，只在指定 `vllm` 時下載） |
-| kubectl | `v1.37.4` | bin | K8s 部署（下載時用官方 sha256 驗證） |
-| Debian 套件 | docker-ce、docker-ce-cli、containerd.io、docker-buildx-plugin、docker-compose-plugin、git、python3、curl、ca-certificates，含所有相依 | debs | 在乾淨的 Debian 13 上離線安裝 |
+| 元件 | 版本／映像 | 來源 | 群組 | 估計大小 |
+| :--- | :--- | :--- | :--- | :--- |
+| es-mcp | `es-mcp:dev`、`es-mcp:deps`（本機建置，Rust 1.100） | 本 repo | project | 約 0.9 GB（`deps` 含工具鏈與已編譯相依） |
+| distroless 基底 | `gcr.io/distroless/cc-debian13:nonroot` | gcr.io | project | 併入上列 |
+| git bundle、skills zip、`verify-offline.sh` | — | 本 repo | project | < 10 MB |
+| Elasticsearch | `docker.elastic.co/elasticsearch/elasticsearch:9.4.2` | docker.elastic.co | elastic | 約 0.9 GB（只給 e2e） |
+| Open WebUI | `ghcr.io/open-webui/open-webui:v0.14.0` | ghcr.io | clients | 約 1.5 GB |
+| Hermes Agent | `nousresearch/hermes-agent:v1.0.1` | Docker Hub | clients | 約 1 GB |
+| opencode | `ghcr.io/anomalyco/opencode:1.19.6` | ghcr.io | clients | 約 0.15 GB |
+| vLLM | `vllm/vllm-openai:v0.35.0` | Docker Hub | vllm（需指定） | 約 10 GB |
+| kubectl | `v1.37.4`（官方 sha256 驗證） | dl.k8s.io | bin | 約 60 MB |
+| opencode 執行檔 | `v1.19.6`（GitHub release digest 驗證） | github.com | bin | 約 50 MB |
+| Debian 套件 | docker-ce、docker-ce-cli、containerd.io、docker-buildx-plugin、docker-compose-plugin、git、python3、curl、ca-certificates 與相依 | download.docker.com、deb.debian.org | debs | 約 150 MB |
 
-註：
-- 正式叢集是 Elasticsearch 9.4.2；9.4 系列目前最新的修補版是 9.4.10。
-- opencode 最新的是 2.x，但本案設定只在 1.19.6 驗證過（見 `docs/opencode.md`）。
-- 模型權重不在這份清單裡，依選用的模型另外下載。
-
-版本寫在 `scripts/download.sh` 開頭；修改時要同步本表，`scripts/check.py` 會檢查兩邊是否一致。
-
-## 下載
+大小為 gzip 後的估計值，實際以 `MANIFEST` 為準。模型權重不在清單內。
 
 ```bash
+git commit -am "…"                  # git bundle 只含已 commit 的內容
 scripts/download.sh                 # 預設：project elastic clients debs bin
 scripts/download.sh vllm            # 另外下載 vLLM
-scripts/download.sh clients bin     # 只下載指定群組
+scripts/download.sh clients bin     # 只更新指定群組，SHA256SUMS、MANIFEST 與 tar 會重新產生
 ```
 
-`project` 會打包 git repo，**未 commit 的修改不會包進去**，請先 commit。
-
-## packages/ 內容
+產出：
 
 | 路徑 | 內容 |
 | :--- | :--- |
-| `images/es-mcp.tar.gz` | `es-mcp:dev`、`es-mcp:deps`、distroless 基底 |
-| `images/elasticsearch.tar.gz` | ES 9.4.2（e2e 用） |
-| `images/open-webui.tar.gz`、`hermes-agent.tar.gz`、`opencode.tar.gz` | 三個 client |
-| `images/vllm-openai.tar.gz` | vLLM（有指定時才有） |
-| `debs/*.deb`、`debs/docker.asc` | Debian 13 套件與 Docker 套件庫金鑰 |
-| `bin/kubectl`、`bin/opencode-linux-x64.tar.gz` | 單一執行檔 |
-| `repo/elastic-stack-mcp.bundle` | 整個 git repo（含歷史） |
-| `skills/soc-*.zip` | 每個 skill 一個 zip，可直接匯入 Open WebUI |
-| `SHA256SUMS` | 所有檔案的校驗碼 |
+| `packages/images/*.tar.gz` | `docker save` 的映像 |
+| `packages/debs/`、`packages/bin/` | Debian 套件與 Docker 金鑰；kubectl、opencode 執行檔 |
+| `packages/repo/elastic-stack-mcp.bundle` | git repo（含歷史） |
+| `packages/skills/*.zip` | 每個 skill 一個 zip，可匯入 Open WebUI |
+| `packages/verify-offline.sh` | 離線驗證腳本 |
+| `packages/MANIFEST` | 每個檔案的大小（bytes）；每個映像的 tag、image id、repo digest（本機建置的 `es-mcp:*` 沒有 repo digest，記為 `-`） |
+| `packages/SHA256SUMS` | 所有檔案（含 MANIFEST）的 sha256 |
+| `elastic-stack-mcp-airgap-<日期>.tar` 與 `.sha256` | 整個 `packages/` 打包成單一檔案，搬運用 |
 
-## 在 airgap 環境安裝
+## 離線端
+
+### 1. 匯入
 
 ```bash
-cd packages && sha256sum -c --quiet SHA256SUMS
+sha256sum -c elastic-stack-mcp-airgap-<日期>.tar.sha256
+tar -xf elastic-stack-mcp-airgap-<日期>.tar && cd packages
 
-# 1. Debian 套件（Docker、git、python3）
-sudo apt-get install -y ./debs/*.deb
-sudo usermod -aG docker "$USER"            # 重新登入後生效
-
-# 2. 執行檔
+sudo apt-get install -y ./debs/*.deb            # 乾淨的 Debian 13 才需要
+sudo usermod -aG docker "$USER"                 # 重新登入後生效
 sudo install -m 0755 bin/kubectl /usr/local/bin/kubectl
 tar -xzf bin/opencode-linux-x64.tar.gz && sudo install -m 0755 opencode /usr/local/bin/opencode
 
-# 3. 映像
 for f in images/*.tar.gz; do docker load < "$f"; done
-
-# 4. 原始碼
-git clone repo/elastic-stack-mcp.bundle elastic-stack-mcp
+git clone repo/elastic-stack-mcp.bundle ../elastic-stack-mcp
 ```
 
-已實測：在斷網的 Debian 13 容器中安裝 `debs/` 成功（Docker 29.10.2、Compose v5.8.1），`bin/` 的校驗碼驗證通過；表中的映像 tag 都已向 registry 確認存在。
-
-如果有內部 registry，把映像重新 tag 後推上去，例如：
+有內部 registry 時重新 tag 後推上去：
 
 ```bash
-docker tag ghcr.io/open-webui/open-webui:v0.14.0 registry.internal/soc/open-webui:v0.14.0
-docker push registry.internal/soc/open-webui:v0.14.0
+docker tag es-mcp:dev registry.internal/soc/es-mcp:0.1.0 && docker push registry.internal/soc/es-mcp:0.1.0
 ```
 
-之後的部署步驟見 `README.md` 的「airgap 安裝流程」。
+### 2. 設定
 
-## 啟動 client（單機範例）
+1. 依 [docs/real-env-adaptation.md](docs/real-env-adaptation.md) 建立唯讀 API key，取得 ECK 的 CA（`ca.crt`）。
+2. 存放 secrets（容器以 uid 65532 讀取，靠目錄權限保護）：
+
+   ```bash
+   install -d -m 0700 ~/.config/es-mcp
+   install -m 0644 es-api-key ca.crt ~/.config/es-mcp/
+   ```
+
+3. 部署 HTTP 服務（K8s）見 [es-mcp/README.md](es-mcp/README.md)；client 設定見 [clients/](clients/)。
+
+### 3. 驗證
 
 ```bash
-# Open WebUI：介面在 http://<host>:3000；OFFLINE_MODE 會關閉對外下載
+./verify-offline.sh --packages . \
+  --es-url https://<es-host>:9200 --ca ~/.config/es-mcp/ca.crt --api-key-file ~/.config/es-mcp/es-api-key \
+  [--mcp-url https://<es-mcp-host> --mcp-token-file <token 檔> --mcp-ca <CA>]
+```
+
+| 項目 | 通過條件 |
+| :--- | :--- |
+| 1 校驗碼 | `sha256sum -c SHA256SUMS` 全部通過 |
+| 2 映像 | MANIFEST 中每個 tag 都已載入，image id 相同 |
+| 3 ES 認證 | 帶 `--cacert` 與 API key 呼叫 `/_security/_authenticate` 成功；不帶 CA 時 TLS 驗證失敗 |
+| 4 權限 | `_has_privileges`：5 個 rollover pattern 只有 `read`、`view_index_metadata`；`.kibana*`、`.security*`、`logs-*`、`*` 等沒有 `read`；沒有 cluster 權限。不寫入任何資料 |
+| 5 stdio | `docker run -i --rm es-mcp:dev`：initialize、tools/list（5 個工具）、`get_field_catalog` 有欄位，stdout 只有 JSON-RPC |
+| 6 HTTP | 有 `--mcp-url` 時：`/healthz` 回 `ok`，帶 Bearer 的 tools/list 成功 |
+
+### 4. 離線重新建置與測試
+
+```bash
+cd elastic-stack-mcp/es-mcp
+export ES_MCP_OFFLINE=1          # 使用已載入的 es-mcp:deps，建置時停用網路
+scripts/dev.sh test
+scripts/dev.sh image
+scripts/dev.sh e2e               # 只用它自己啟動的測試 ES，不要指向正式叢集
+```
+
+distroless 在內部 registry 名稱不同時加 `ES_MCP_RUNTIME_IMAGE=registry.internal/distroless/cc-debian13:nonroot`。
+修改 `Cargo.toml` 或 `Cargo.lock` 後離線建置會失敗，要回聯網端重新下載。
+
+## 啟動 client（單機）
+
+```bash
 docker run -d --name open-webui -p 3000:8080 -v open-webui:/app/backend/data \
   -e OFFLINE_MODE=true ghcr.io/open-webui/open-webui:v0.14.0
 
-# Hermes：設定與 skills 放在 ~/.hermes（容器內是 /opt/data）
 docker run -d --name hermes --network host -v ~/.hermes:/opt/data \
   nousresearch/hermes-agent:v1.0.1 gateway run
 ```
-
-各 client 連接 es-mcp 的方式：Open WebUI 見 v3 規劃書 §6.2，opencode 見 `docs/opencode.md`。
-
-## 更新版本
-
-1. 在可連網的機器修改 `scripts/download.sh` 開頭的版本，以及本文件的表格。
-2. 執行 `es-mcp/scripts/dev.sh test`，它會檢查兩邊是否一致。
-3. 重新下載，搬進 airgap。

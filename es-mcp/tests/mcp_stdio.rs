@@ -1,0 +1,188 @@
+//! The real binary in stdio mode: MCP handshake, tool listing and one tool call
+//! against a mocked Elasticsearch. stdout must hold JSON-RPC only.
+
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::mpsc,
+    thread,
+    time::Duration,
+};
+
+use serde_json::{Value, json};
+use wiremock::{
+    Mock, MockServer, ResponseTemplate,
+    matchers::{method, path},
+};
+
+const CLIENT: &str = "opencode-test";
+
+struct Server {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    lines: mpsc::Receiver<String>,
+    stdout_lines: Vec<String>,
+}
+
+impl Server {
+    fn start(es_url: &str) -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_es-mcp"))
+            .env_clear()
+            .env("ES_MCP_TRANSPORT", "stdio")
+            .env("ES_MCP_CLIENT_NAME", CLIENT)
+            .env("ES_URL", es_url)
+            .env("ES_API_KEY", "dGVzdDprZXk=")
+            .env("ES_MCP_ALLOW_INSECURE_HTTP", "true")
+            .env(
+                "ES_MCP_CONFIG_DIR",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/config"),
+            )
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (tx, lines) = mpsc::channel();
+        thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            stdin: child.stdin.take(),
+            child,
+            lines,
+            stdout_lines: Vec::new(),
+        }
+    }
+
+    fn send(&mut self, message: &Value) {
+        let stdin = self.stdin.as_mut().unwrap();
+        writeln!(stdin, "{message}").unwrap();
+        stdin.flush().unwrap();
+    }
+
+    fn request(&mut self, id: u64, method: &str, params: Value) -> Value {
+        self.send(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
+        loop {
+            let line = self
+                .lines
+                .recv_timeout(Duration::from_secs(30))
+                .unwrap_or_else(|_| panic!("no reply to {method}"));
+            self.stdout_lines.push(line.clone());
+            let reply: Value = serde_json::from_str(&line).unwrap();
+            if reply["id"] == id {
+                return reply;
+            }
+        }
+    }
+
+    /// Closes stdin, waits for exit and returns (stdout lines, stderr).
+    fn finish(mut self) -> (Vec<String>, String) {
+        drop(self.stdin.take());
+        let mut stderr = String::new();
+        self.child
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut stderr)
+            .unwrap();
+        self.child.wait().unwrap();
+        self.stdout_lines.extend(self.lines.try_iter());
+        (self.stdout_lines, stderr)
+    }
+}
+
+#[test]
+fn stdio_serves_tools_with_json_rpc_only_on_stdout() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let es = rt.block_on(async {
+        let es = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/alert-rollover-*/_field_caps"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "indices": ["alert-rollover-000001"],
+                "fields": {
+                    "src_ip": { "ip": { "type": "ip", "metadata_field": false, "searchable": true, "aggregatable": true } }
+                }
+            })))
+            .mount(&es)
+            .await;
+        es
+    });
+
+    let mut server = Server::start(&es.uri());
+    let init = server.request(
+        1,
+        "initialize",
+        json!({
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": { "name": "test", "version": "1.0" }
+        }),
+    );
+    assert_eq!(init["result"]["serverInfo"]["name"], "es-mcp", "{init}");
+    server.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+
+    let list = server.request(2, "tools/list", json!({}));
+    let mut names: Vec<&str> = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "correlate_by_flow",
+            "get_field_catalog",
+            "inspect_field_values",
+            "pivot_entity_summary",
+            "run_guarded_esql"
+        ]
+    );
+
+    let call = server.request(
+        3,
+        "tools/call",
+        json!({ "name": "get_field_catalog", "arguments": { "protocol": "alert" } }),
+    );
+    let result = &call["result"];
+    assert_ne!(result["isError"], true, "{call}");
+    let text = result["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("| src_ip | ip |"), "{text}");
+
+    let (stdout, stderr) = server.finish();
+    for line in &stdout {
+        let message: Value = serde_json::from_str(line)
+            .unwrap_or_else(|e| panic!("stdout line is not JSON ({e}): {line}"));
+        assert_eq!(message["jsonrpc"], "2.0", "{line}");
+    }
+    let audit = stderr
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find(|l| l["target"] == "audit")
+        .unwrap_or_else(|| panic!("no audit record on stderr:\n{stderr}"));
+    assert_eq!(audit["fields"]["client"], CLIENT, "{audit}");
+    assert_eq!(audit["fields"]["tool"], "get_field_catalog", "{audit}");
+}
+
+#[test]
+fn stdio_rejects_bad_client_name() {
+    let output = Command::new(env!("CARGO_BIN_EXE_es-mcp"))
+        .env_clear()
+        .env("ES_MCP_TRANSPORT", "stdio")
+        .env("ES_MCP_CLIENT_NAME", "bad name")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("ES_MCP_CLIENT_NAME"));
+}

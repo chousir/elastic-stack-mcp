@@ -1,7 +1,4 @@
 //! `get_field_catalog`: the live field list of one protocol's indices.
-//!
-//! Static meaning of fields lives in the `soc-data-catalog` skill; this tool
-//! answers "does this field exist, and with what type" from the cluster itself.
 
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};

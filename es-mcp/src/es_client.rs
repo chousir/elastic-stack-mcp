@@ -67,7 +67,7 @@ fn hint_for(status: StatusCode, error_type: &str, reason: &str) -> Option<&'stat
     } else if r.contains("unknown index") || error_type == "index_not_found_exception" {
         "索引不存在：這個協定目前沒有任何索引。"
     } else if r.contains("unknown function") {
-        "函式不存在：ES|QL 函式名稱與 SQL 不同，例如 STD_DEV、DATE_EXTRACT、CONCAT（請參考 soc-esql-patterns）。"
+        "函式不存在：ES|QL 函式名稱與 SQL 不同，例如 STD_DEV、DATE_EXTRACT、CONCAT。"
     } else if error_type == "parsing_exception" {
         "ES|QL 語法錯誤：比較用 ==、字串用雙引號、條件式用 CASE(條件, 值, …, 預設值)、萬用字元 LIKE \"*x*\"。"
     } else if error_type == "verification_exception" && r.contains("cannot be used") {
@@ -109,7 +109,7 @@ fn with_causes(error: &dyn std::error::Error) -> String {
 pub struct EsClient {
     http: reqwest::Client,
     base_url: String,
-    /// Bounds concurrent ES|QL queries from this replica (guardrail G6).
+    /// Bounds concurrent ES|QL queries from this replica.
     query_slots: Arc<Semaphore>,
     query_timeout: Duration,
 }
@@ -194,7 +194,7 @@ impl EsClient {
     }
 
     /// Runs ES|QL through the async API so slow queries can be cancelled
-    /// server-side (guardrail G5). `filter` is the injected time-window filter.
+    /// server-side. `filter` is the injected time-window filter.
     pub async fn esql(&self, query: &str, filter: Value) -> Result<EsqlResult, EsError> {
         self.esql_with_params(query, filter, Vec::new()).await
     }

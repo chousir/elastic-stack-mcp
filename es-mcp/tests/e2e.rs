@@ -784,10 +784,10 @@ async fn correlation_checks(es: &EsClient, catalog: &Catalog, now: Timestamp) {
     println!("✓ pivot_entity_summary cidr / email (multi-valued) / domain / sid / none");
 }
 
-/// Every ```esql block in the skills must pass the guard and run on real ES.
+/// Every ```esql block under skills/ and pipelines/ must pass the guard and run on real ES.
 async fn skill_patterns_run(es: &EsClient, catalog: &Catalog, now: Timestamp) {
-    let Ok(dir) = std::env::var("SOC_SKILLS_DIR") else {
-        eprintln!("SOC_SKILLS_DIR not set; skipping skill pattern check");
+    let Ok(dir) = std::env::var("ESQL_DOCS_DIR") else {
+        eprintln!("ESQL_DOCS_DIR not set; skipping documented ES|QL check");
         return;
     };
     let mut files = vec![];
@@ -801,34 +801,20 @@ async fn skill_patterns_run(es: &EsClient, catalog: &Catalog, now: Timestamp) {
     }
     files.sort();
     // Findings the seed data must produce (not just "the query parses").
-    let expected: &[(&str, &[&str])] = &[
-        (
-            "soc-alert-triage/references/triage-queries.md",
-            &["203.0.113.10", "ET WEB_SERVER Webshell Access"],
-        ),
-        (
-            "soc-protocol-hunting/references/mail.md",
-            &["invoice.pdf.exe", "| evil.example | corp.example |"],
-        ),
-        ("soc-protocol-hunting/references/sip.md", &["192.0.2.99"]),
-        (
-            "soc-protocol-hunting/references/ike.md",
-            &["MODP_1024", "10.0.0.1"],
-        ),
-        (
-            "soc-protocol-hunting/references/http.md",
-            &["victim.example"],
-        ),
-    ];
+    let expected: &[(&str, &[&str])] = &[(
+        "pipelines/example-security-analysis/workflow.md",
+        &["203.0.113.10", "ET SCAN Nmap Scripting Engine"],
+    )];
     let mut checked = 0;
     for file in files {
         let text = std::fs::read_to_string(&file).unwrap();
         let mut output = String::new();
         for block in text.split("```esql\n").skip(1) {
-            let query = block.split("```").next().unwrap().trim();
-            match esql::run(es, catalog, &esql_params(query, Some("24h")), now).await {
+            let query = block.split("```").next().unwrap();
+            let query = query.lines().map(str::trim).collect::<Vec<_>>().join("\n");
+            match esql::run(es, catalog, &esql_params(query.trim(), Some("24h")), now).await {
                 Ok(out) => output.push_str(&out.text),
-                Err(e) => panic!("{}: pattern failed: {e}\n{query}", file.display()),
+                Err(e) => panic!("{}: ES|QL block failed: {e}\n{query}", file.display()),
             }
             checked += 1;
         }
@@ -844,8 +830,8 @@ async fn skill_patterns_run(es: &EsClient, catalog: &Catalog, now: Timestamp) {
         }
     }
     assert!(
-        checked >= 10,
-        "expected the pattern library, found {checked} blocks"
+        checked >= 2,
+        "expected the documented ES|QL blocks, found {checked}"
     );
-    println!("✓ {checked} skill ES|QL patterns run on Elasticsearch 9.4.2");
+    println!("✓ {checked} documented ES|QL blocks run on Elasticsearch 9.4.2");
 }

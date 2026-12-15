@@ -1,7 +1,5 @@
-//! Structured audit records (guardrail G8).
-//!
-//! Every tool call emits one JSON log line with `target = "audit"` on stdout;
-//! the cluster log pipeline ships it to Elasticsearch.
+//! Structured audit records: one JSON log line with `target = "audit"` per tool
+//! call, written to stderr like every other log line.
 
 use std::time::Duration;
 
