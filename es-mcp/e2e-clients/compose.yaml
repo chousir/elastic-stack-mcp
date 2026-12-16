@@ -1,0 +1,46 @@
+# Added on top of ../docker/compose.yaml by run.sh. The clients only join the
+# internal network, so anything they try to download fails.
+services:
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:9.4.2
+    environment:
+      discovery.type: single-node
+      xpack.security.http.ssl.enabled: "true"
+      xpack.security.http.ssl.certificate: certs/es/es.crt
+      xpack.security.http.ssl.key: certs/es/es.key
+      xpack.license.self_generated.type: basic
+      cluster.routing.allocation.disk.threshold_enabled: "false"
+      ELASTIC_PASSWORD: ${ELASTIC_PASSWORD:?}
+      ES_JAVA_OPTS: -Xms1g -Xmx1g
+    volumes:
+      - ${E2E_CERTS:?}:/usr/share/elasticsearch/config/certs:ro
+    ports: ["127.0.0.1::9200"]
+    networks: [offline, host]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf --cacert config/certs/ca/ca.crt -u elastic:$$ELASTIC_PASSWORD 'https://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s' >/dev/null"]
+      interval: 5s
+      timeout: 10s
+      retries: 60
+
+  # python3 from the Hermes image: no extra image to carry into the airgap
+  llm:
+    image: nousresearch/hermes-agent:v1.0.1
+    entrypoint: [/opt/hermes/.venv/bin/python3, -I, /fake_llm.py]
+    command: []
+    init: true
+    volumes:
+      - ${E2E_DIR:?}/fake_llm.py:/fake_llm.py:ro
+    ports: ["127.0.0.1::8000"]
+    networks: [offline, host]
+
+  es-mcp:
+    networks: [offline, host]
+  opencode:
+    networks: [offline]
+  hermes:
+    networks: [offline]
+
+networks:
+  offline:
+    internal: true
+  host: {}

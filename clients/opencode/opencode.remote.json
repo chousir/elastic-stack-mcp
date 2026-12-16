@@ -1,5 +1,14 @@
 {
   "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "vllm": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "vLLM",
+      "options": { "baseURL": "{env:VLLM_BASE_URL}", "apiKey": "{env:VLLM_API_KEY}" },
+      "models": { "qwen4": { "name": "Qwen4", "limit": { "context": 65536, "output": 8192 } } }
+    }
+  },
+  "model": "vllm/qwen4",
   "mcp": {
     "soc-es": {
       "type": "remote",

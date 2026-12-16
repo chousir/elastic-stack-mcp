@@ -32,8 +32,9 @@ spec:
               value: https://soc-es-http.elastic.svc:9200 # CHANGE: ECK <cluster>-es-http service
             - name: ES_API_KEY_FILE
               value: /run/secrets/es/api-key
-            - name: ES_CA_CERT
-              value: /run/secrets/es-ca/ca.crt
+            # Optional: uncomment to verify the ES certificate with the mounted CA; unset means no verification.
+            # - name: ES_CA_CERT
+            #   value: /run/secrets/es-ca/ca.crt
             - name: ES_MCP_CLIENT_TOKENS_FILE
               value: /run/secrets/clients/tokens
             - name: ES_MCP_ALLOWED_HOSTS # CHANGE: every Host clients use to reach /mcp
@@ -67,6 +68,7 @@ spec:
         - name: es-ca
           secret:
             secretName: soc-es-http-certs-public # CHANGE: ECK <cluster>-es-http-certs-public (copied into this namespace)
+            optional: true
         - name: client-tokens
           secret:
             secretName: es-mcp-client-tokens # key: tokens

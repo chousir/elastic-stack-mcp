@@ -22,7 +22,7 @@ Rust crates（鎖定在 `Cargo.lock`）：
 | 時間 | jiff |
 | log、錯誤、指標 | tracing、tracing-subscriber、anyhow、thiserror、metrics、metrics-exporter-prometheus |
 | token 比對 | subtle |
-| 測試 | wiremock |
+| 測試 | wiremock、tokio-rustls |
 
 ## 建置與測試（一律在 Docker 內）
 
@@ -30,7 +30,8 @@ Rust crates（鎖定在 `Cargo.lock`）：
 scripts/dev.sh fmt     # rustfmt
 scripts/dev.sh check   # 快速 clippy
 scripts/dev.sh test    # scripts/check.py、fmt、clippy -D warnings、單元與 wiremock 測試（含 stdio）
-scripts/dev.sh e2e     # ES 9.4.2 端對端測試，並執行 skills/ 與 pipelines/ 的所有 ES|QL 區塊
+scripts/dev.sh e2e     # ES 9.4.2 端對端測試，並執行 skills/*/SKILL.md 的所有 ES|QL 區塊
+scripts/dev.sh e2e-clients  # 無外網環境：假模型驅動 opencode 與 Hermes 呼叫 es-mcp，並測試 verify-offline.sh
 scripts/dev.sh image   # 執行映像 es-mcp:dev
 ```
 
@@ -42,7 +43,7 @@ airgap 內設 `ES_MCP_OFFLINE=1`：使用已載入的 `es-mcp:deps`，建置時�
 
 | 模式 | 用途 | client 身分 |
 | :--- | :--- | :--- |
-| `http`（預設） | K8s 共用服務：`POST /mcp`（Bearer）、`GET /healthz`、`GET /metrics` | token 檔中的名稱 |
+| `http`（預設） | K8s 或單機 compose 的共用服務：`POST /mcp`（Bearer）、`GET /healthz`、`GET /metrics` | token 檔中的名稱 |
 | `stdio` | client 在本機執行 `docker run -i --rm`，stdout 只有 JSON-RPC | `ES_MCP_CLIENT_NAME` |
 
 HTTP：
@@ -51,7 +52,6 @@ HTTP：
 docker run --rm -p 8080:8080 \
   -v "$PWD/tokens:/run/secrets/tokens:ro" -e ES_MCP_CLIENT_TOKENS_FILE=/run/secrets/tokens \
   -v "$PWD/es-api-key:/run/secrets/es-api-key:ro" -e ES_API_KEY_FILE=/run/secrets/es-api-key \
-  -v "$PWD/ca.crt:/run/secrets/ca.crt:ro" -e ES_CA_CERT=/run/secrets/ca.crt \
   -e ES_URL=https://es.example:9200 -e ES_MCP_ALLOWED_HOSTS=es-mcp.example \
   es-mcp:dev
 ```
@@ -61,12 +61,12 @@ stdio：
 ```bash
 docker run -i --rm \
   -v "$PWD/es-api-key:/run/secrets/es-api-key:ro" -e ES_API_KEY_FILE=/run/secrets/es-api-key \
-  -v "$PWD/ca.crt:/run/secrets/ca.crt:ro" -e ES_CA_CERT=/run/secrets/ca.crt \
   -e ES_URL=https://es.example:9200 -e ES_MCP_TRANSPORT=stdio -e ES_MCP_CLIENT_NAME=opencode-alice \
   es-mcp:dev
 ```
 
-容器以 uid 65532 執行，掛載的 key 與 CA 檔要對它可讀。
+驗證 ES 憑證時加 `-v "$PWD/ca.crt:/run/secrets/ca.crt:ro" -e ES_CA_CERT=/run/secrets/ca.crt`。
+容器以 uid 65532 執行，掛載的檔案要對它可讀。
 
 ## 環境變數
 
@@ -74,7 +74,7 @@ docker run -i --rm \
 | :--- | :--- | :--- |
 | `ES_URL` | 兩者 | 必填，`https://`，URL 不可帶帳密 |
 | `ES_API_KEY_FILE` / `ES_API_KEY` | 兩者 | 唯讀 API key，必填其一；正式環境用 `_FILE` |
-| `ES_CA_CERT` | 兩者 | ES 的 CA（ECK `<cluster>-es-http-certs-public`） |
+| `ES_CA_CERT` | 兩者 | 選用。PEM 檔路徑：用該 CA 驗證 ES 憑證（檔案讀不到或沒有憑證時啟動失敗）。未設定或空字串：不驗證 ES 憑證，啟動時在 stderr 警告。公開 CA 簽發的憑證要驗證時，指向系統的 CA bundle |
 | `ES_MCP_CONFIG_DIR` | 兩者 | `protocols.yaml` 所在目錄，預設 `/etc/es-mcp` |
 | `ES_REQUEST_TIMEOUT_SECS` | 兩者 | 單次 ES 請求逾時，預設 30 |
 | `ES_MCP_TRANSPORT` | 兩者 | `http`（預設）或 `stdio` |
@@ -110,13 +110,11 @@ docker run -i --rm \
 
 指標：`es_mcp_tool_calls_total`、`es_mcp_guardrail_rejections_total`、`es_mcp_tool_duration_seconds`、`es_mcp_esql_cancelled_total`（只在 http 模式提供 `/metrics`）。
 
-## K8s
+## 部署
 
-```bash
-kubectl -n soc create secret generic es-mcp-es-key --from-file=api-key=./es-api-key
-kubectl -n soc create secret generic es-mcp-client-tokens --from-file=tokens=./tokens
-# ECK 的 <cluster>-es-http-certs-public 複製到同一 namespace
-kubectl apply -k .     # 先修改 kustomization.yaml 與 k8s/ 中標示 CHANGE 的值
-```
+| 方式 | 檔案 |
+| :--- | :--- |
+| 單機 Docker | `docker/compose.yaml`；`docker/compose.ca.yaml` 啟用 ES 憑證驗證 |
+| K8s | `kustomization.yaml` 與 `k8s/`，標示 `CHANGE` 的值要修改 |
 
-API key 與 role 見 [../docs/real-env-adaptation.md](../docs/real-env-adaptation.md)，client 設定見 [../clients/](../clients/)。
+步驟（含 API key、token、Secret）見 [../docs/setup.md](../docs/setup.md)，client 設定見 [../clients/](../clients/)。

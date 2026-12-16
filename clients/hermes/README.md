@@ -1,20 +1,24 @@
 # Hermes Agent
 
-Hermes Agent v1.0.1。設定合併到 `~/.hermes/config.yaml` 的 `mcp_servers`；變數 `${VAR}` 從 `~/.hermes/.env` 或環境變數讀取。
+Hermes Agent v1.0.1，在容器內執行，保留預設工具，只掛載 `~/.hermes`，不掛 docker.sock。設定步驟見 [docs/setup.md](../../docs/setup.md) 的 E2。
 
-| 範本 | 傳輸 | 適用 |
-| :--- | :--- | :--- |
-| `config.http.yaml` | Streamable HTTP，Bearer token | Hermes 在 K8s 內，連 `es-mcp` Service |
-| `config.stdio.yaml` | stdio，`docker run -i --rm es-mcp:dev` | Hermes 直接跑在有 Docker 的主機上（容器內的 Hermes 沒有 docker） |
+`config.http.yaml` 的內容放進 `~/.hermes/config.yaml`，`${VAR}`（含 `model` 區塊）從 `~/.hermes/.env` 讀取：
 
-`~/.hermes/.env`（權限 0600）：
+| 變數 | 值 |
+| :--- | :--- |
+| `VLLM_BASE_URL` | `http://<vllm-host>:8000/v1` |
+| `VLLM_API_KEY` | vLLM 的 key；沒有時填任意值（未設定時會原樣送出 `${VLLM_API_KEY}`） |
+| `ES_MCP_URL` | 單機 compose：`http://es-mcp:8080/mcp`；K8s：`http://es-mcp.soc.svc:8080/mcp` |
+| `ES_MCP_TOKEN` | es-mcp 的 `tokens` 中 `hermes:` 那一行的 token |
+
+- 工具名稱是 `mcp__soc_es__<工具名>`；改設定後在對話中執行 `/reload mcp`。
+- `context_length` 不可低於 64,000。
+- `~/.hermes` 不可讓其他使用者寫入，否則 Hermes 拒絕連線模型。
+
+## Skill
+
+`skills/` 的每個目錄都放進 `~/.hermes/skills/`，互動與排程都依 `description` 選用。排程可加 `--skill` 固定使用某份：
 
 ```bash
-ES_MCP_TOKEN=<token-file 中 hermes 那一行的 token>       # HTTP
-ES_MCP_SECRETS_DIR=/home/<user>/.config/es-mcp           # stdio：內含 es-api-key、ca.crt
-ES_URL=https://<es-host>:9200                            # stdio
+hermes cron create --skill pipeline-ip-cross-protocol "0 9 * * *" "分析 203.0.113.10 過去 24 小時的活動"
 ```
-
-HTTP 的 token 在 es-mcp 端的 `es-mcp-client-tokens` Secret 中以 `hermes:<token>` 登記。
-Skill：把 `skills/elastic-query-basics/` 複製到 `~/.hermes/skills/`。排程分析的提示詞引用 `pipelines/` 中的 workflow。
-工具在 Hermes 中的名稱是 `mcp__soc_es__<工具名>`；改設定後在對話中執行 `/reload mcp`。

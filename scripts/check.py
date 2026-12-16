@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Repository rules. Run by `es-mcp/scripts/dev.sh test`; exit 1 when any fails."""
 
+import json
 import os
 import pathlib
 import re
@@ -10,7 +11,10 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 SKIP_DIRS = {".git", "target", "packages", "node_modules"}
 TEXT_SUFFIXES = {".md", ".html", ".rs", ".sh", ".py", ".yaml", ".yml", ".json", ".toml", ""}
 SKILL_MAX_LINES = 150
-REMOVED_PATHS = [r"soc-skills", r"soc-(?:data-catalog|esql-patterns|alert-triage|protocol-hunting)", r"(?<![\w-])eval/", r"mini-eval", r"suricata_ai_agent_elasticsearch"]
+REMOVED_PATHS = [r"soc-skills", r"soc-(?:data-catalog|esql-patterns|alert-triage|protocol-hunting)", r"(?<![\w-])eval/", r"mini-eval", r"suricata_ai_agent_elasticsearch", r"(?<![\w-])pipelines/", r"config\.stdio\.yaml"]
+PIPELINE_PREFIX = "pipeline-"
+MIN_CONTEXT = 65536
+SETUP_FIELDS = ["執行位置", "可由誰執行", "需要的權限", "指令", "預期結果", "驗證", "失敗時"]
 GENERIC_SKILL_FORBIDDEN = [
     "suricata", "eve", "ecs", "alert", "alerts", "signature", "http", "smtp", "mail", "email", "sip", "ike",
     "ipsec", "voip", "dns", "tls", "flow_id", "community_id", "src_ip", "dest_ip", "app_proto",
@@ -155,61 +159,137 @@ def check_markdown_paths() -> None:
                 errors.append(f"{rel(path)}: 路徑 `{token}` 不存在")
 
 
+def frontmatter(text: str) -> dict[str, str]:
+    m = re.match(r"---\n(.*?)\n---\n", text, re.S)
+    if not m:
+        return {}
+    fields = re.findall(r"^([a-z_-]+):[ \t]*(.*(?:\n[ \t]+.*)*)", m.group(1), re.M)
+    return {key: " ".join(re.sub(r"^[>|][+-]?\s", "", value).split()) for key, value in fields}
+
+
 def check_skills() -> None:
     tools = registered_tools()
     skills = sorted((ROOT / "skills").glob("*/SKILL.md"))
-    if not skills:
-        errors.append("skills/: 沒有任何 SKILL.md")
+    names = {p.parent.name for p in skills}
+    for d in (ROOT / "skills").iterdir():
+        if d.is_dir() and d.name not in names:
+            errors.append(f"{rel(d)}: 缺少 SKILL.md")
+    for kind, found in (("通用 Skill", [n for n in names if not n.startswith(PIPELINE_PREFIX)]),
+                        ("pipeline Skill", [n for n in names if n.startswith(PIPELINE_PREFIX)])):
+        if not found:
+            errors.append(f"skills/: 沒有任何{kind}")
+    descriptions: dict[str, str] = {}
     for skill_md in skills:
-        name = rel(skill_md)
+        name, folder = rel(skill_md), skill_md.parent.name
         text = skill_md.read_text(encoding="utf-8")
-        m = re.match(r"---\n(.*?)\n---\n", text, re.S)
-        meta = dict(re.findall(r"^([a-z_-]+):\s*(.*)$", m.group(1), re.M)) if m else {}
-        if meta.get("name") != skill_md.parent.name:
-            errors.append(f"{name}: frontmatter name 要等於資料夾名稱 `{skill_md.parent.name}`")
-        if "description" not in meta:
+        meta = frontmatter(text)
+        if meta.get("name") != folder:
+            errors.append(f"{name}: frontmatter name 要等於資料夾名稱 `{folder}`")
+        if not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", folder):
+            errors.append(f"{name}: 資料夾名稱只能用小寫英數字與單一 -")
+        description = meta.get("description", "")
+        if not description:
             errors.append(f"{name}: 缺少 description")
+        elif description in descriptions:
+            errors.append(f"{name}: description 與 {descriptions[description]} 重複")
+        descriptions[description] = name
         lines = text.count("\n") + 1
         if lines > SKILL_MAX_LINES:
             errors.append(f"{name}: {lines} 行，上限 {SKILL_MAX_LINES}")
+        for token in sorted(set(re.findall(rf"`({PIPELINE_PREFIX}[a-z0-9-]+)`", text)) - names):
+            errors.append(f"{name}: 引用的 Skill `{token}` 不存在")
+        if folder.startswith(PIPELINE_PREFIX):
+            check_pipeline(name, text, tools, names)
+            continue
         lower = text.lower()
         for word in GENERIC_SKILL_FORBIDDEN:
             if re.search(rf"(?<![\w-]){re.escape(word)}(?![\w-])", lower):
                 errors.append(f"{name}: 通用 Skill 不得包含協定或資安關鍵字 `{word}`")
-    for path in [*sorted((ROOT / "skills").rglob("*.md")), *sorted((ROOT / "pipelines").rglob("*.md"))]:
+    for path in sorted((ROOT / "skills").rglob("*.md")):
         for token in set(re.findall(r"`([a-z_]+)`", path.read_text(encoding="utf-8"))):
             if TOOL_NAME.match(token) and token not in tools:
                 errors.append(f"{rel(path)}: 工具 `{token}` 不存在（es-mcp 註冊的工具：{', '.join(sorted(tools))}）")
 
 
-def check_pipelines() -> None:
-    tools = registered_tools()
-    skills = {p.parent.name for p in (ROOT / "skills").glob("*/SKILL.md")}
-    required = re.findall(r"^\| `(## [^`]+)` \|", read("pipelines/README.md"), re.M)
+def check_pipeline(name: str, text: str, tools: set[str], skills: set[str]) -> None:
+    required = re.findall(r"^\| `(## [^`]+)` \|", read("skills/README.md"), re.M)
     if not required:
-        errors.append("pipelines/README.md: 找不到必備段落表")
-    dirs = sorted(p for p in (ROOT / "pipelines").iterdir() if p.is_dir())
-    if not dirs:
-        errors.append("pipelines/: 沒有任何 pipeline")
-    for d in dirs:
-        workflow = d / "workflow.md"
-        if not workflow.is_file():
-            errors.append(f"{rel(d)}: 缺少 workflow.md")
-            continue
-        headings = re.findall(r"^## .+$", outside_fences(workflow.read_text(encoding="utf-8")), re.M)
-        present = [h for h in headings if h in required]
-        missing = [h for h in required if h not in headings]
-        if missing:
-            errors.append(f"{rel(workflow)}: 缺少段落 {', '.join(missing)}")
-        elif present != required:
-            errors.append(f"{rel(workflow)}: 段落順序要是 {', '.join(required)}")
-        section = re.search(r"^## 使用工具與 Skill\n(.*?)(?=^## |\Z)", workflow.read_text(encoding="utf-8"), re.M | re.S)
-        if section:
-            named = set(re.findall(r"`([a-z_-]+)`", section.group(1)))
-            if not named & tools:
-                errors.append(f"{rel(workflow)}: 「使用工具與 Skill」沒有列出任何 es-mcp 工具")
-            for token in sorted(named - tools - skills):
-                errors.append(f"{rel(workflow)}: 「使用工具與 Skill」中的 `{token}` 不是 es-mcp 工具或 skills/ 中的 Skill")
+        errors.append("skills/README.md: 找不到 pipeline 必備段落表")
+    headings = re.findall(r"^## .+$", outside_fences(text), re.M)
+    missing = [h for h in required if h not in headings]
+    if missing:
+        errors.append(f"{name}: 缺少段落 {', '.join(missing)}")
+    elif [h for h in headings if h in required] != required:
+        errors.append(f"{name}: 段落順序要是 {', '.join(required)}")
+    section = re.search(r"^## 使用工具與 Skill\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+    named = set(re.findall(r"`([a-z_-]+)`", section.group(1))) if section else set()
+    if section and not named & tools:
+        errors.append(f"{name}: 「使用工具與 Skill」沒有列出任何 es-mcp 工具")
+    for token in sorted(named - tools - skills):
+        errors.append(f"{name}: 「使用工具與 Skill」中的 `{token}` 不是 es-mcp 工具或 skills/ 中的 Skill")
+    for token in sorted(set(re.findall(r"載入 `([^`]+)`", text)) - skills):
+        errors.append(f"{name}: 要載入的 Skill `{token}` 不存在")
+
+
+def check_client_templates() -> None:
+    models = {}
+    for path in sorted((ROOT / "clients/opencode").glob("opencode.*.json")):
+        config = json.loads(path.read_text(encoding="utf-8"))
+        provider, _, model = config.get("model", "").partition("/")
+        entry = config.get("provider", {}).get(provider, {}).get("models", {}).get(model, {})
+        models[rel(path)] = (model, entry.get("limit", {}).get("context", 0))
+    hermes = read("clients/hermes/config.http.yaml")
+    model = re.search(r"^  default: (\S+)$", hermes, re.M)
+    context = re.search(r"^  context_length: (\d+)$", hermes, re.M)
+    models["clients/hermes/config.http.yaml"] = (model and model.group(1), int(context.group(1)) if context else 0)
+    vllm = read("clients/vllm/README.md")
+    model = re.search(r"--served-model-name[ =](\S+)", vllm)
+    context = re.search(r"--max-model-len[ =](\d+)", vllm)
+    models["clients/vllm/README.md"] = (model and model.group(1), int(context.group(1)) if context else 0)
+    if len({m for m, _ in models.values()}) != 1:
+        errors.append(f"client 範本的模型名稱不一致：{ {p: m for p, (m, _) in models.items()} }")
+    for path, (_, length) in models.items():
+        if length < MIN_CONTEXT:
+            errors.append(f"{path}: context 是 {length}，至少要 {MIN_CONTEXT}")
+
+
+def check_compose() -> None:
+    text = read("es-mcp/docker/compose.yaml")
+    service = re.search(r"^  es-mcp:\n(.*?)(?=^  \S|\Z)", text, re.M | re.S).group(1)
+    ports = re.search(r"^    ports:\n((?:^      .*\n)+)", service, re.M)
+    published = re.findall(r'- "?([^"\n]+)', ports.group(1)) if ports else []
+    if not published or any(not p.startswith("127.0.0.1:") for p in published):
+        errors.append(f"es-mcp/docker/compose.yaml: es-mcp 只能綁 127.0.0.1，目前是 {published}")
+    if "docker.sock" in text:
+        errors.append("es-mcp/docker/compose.yaml: 不得掛載 docker.sock")
+
+
+def script_flags(path: str) -> set[str]:
+    return set(re.findall(r"^\s+(--[a-z-]+)\)", read(path), re.M))
+
+
+def check_setup() -> None:
+    name = "docs/setup.md"
+    text = read(name)
+    steps = re.split(r"^### ", text, flags=re.M)[1:]
+    if not steps:
+        errors.append(f"{name}: 沒有任何步驟（### 標題）")
+    for step in steps:
+        title = step.splitlines()[0]
+        body = re.split(r"^## ", step, flags=re.M)[0]
+        for field in SETUP_FIELDS:
+            if not re.search(rf"^- \*\*{field}\*\*：", body, re.M):
+                errors.append(f"{name}: 步驟「{title}」缺少「{field}」")
+    flags = script_flags("scripts/verify-offline.sh")
+    for block in [*fenced_blocks(text), *re.findall(r"`([^`\n]+)`", outside_fences(text))]:
+        joined = re.sub(r"\\\n\s*", " ", block)
+        for path in re.findall(r"(?:\$REPO/|(?<![\w./$-]))((?:es-mcp|clients|skills|scripts|docs)/[\w./-]+)", joined):
+            if not (ROOT / path).exists():
+                errors.append(f"{name}: 路徑 `{path}` 不存在")
+        for line in joined.splitlines():
+            if "verify-offline.sh" in line or re.match(r"\s*verify ", line):
+                for flag in set(re.findall(r"(?<!\S)(--[a-z-]+)", line)) - flags:
+                    errors.append(f"{name}: verify-offline.sh 沒有參數 {flag}")
 
 
 def check_no_insecure_tls() -> None:
@@ -221,9 +301,24 @@ def check_no_insecure_tls() -> None:
         for pattern, label in INSECURE:
             if pattern.search(text):
                 errors.append(f"{rel(path)}: 不得出現 {label}")
+    # ES_CA_CERT 未設定是唯一不驗證憑證的情況
+    client = "es-mcp/src/es_client.rs"
+    branch = re.compile(r"match &cfg\.ca_cert_pem \{\n\s+Some\(pem\) => \{.*?\n\s+\}\n\s+None => builder\.danger_accept_invalid_certs\(true\),\n\s+\}", re.S)
+    if not branch.search(read(client)):
+        errors.append(f"{client}: danger_accept_invalid_certs 只能在 cfg.ca_cert_pem 為 None 的分支")
     for path in (ROOT / "es-mcp").rglob("*.rs"):
-        if "danger_accept_invalid" in path.read_text(encoding="utf-8"):
+        count = len(re.findall(r"danger_accept_invalid|dangerous\(\)", path.read_text(encoding="utf-8")))
+        if count != (1 if rel(path) == client else 0):
             errors.append(f"{rel(path)}: 不得出現 danger_accept_invalid_*")
+    script = "scripts/verify-offline.sh"
+    for path in FILES:
+        if path.suffix not in (".sh", ".yaml", ".yml", ".json", ".md"):
+            continue
+        text = path.read_text(encoding="utf-8")
+        if rel(path) == script:
+            text = text.replace('if [[ -n $ca ]]; then es_tls=(--cacert "$ca"); else es_tls=(--insecure); fi', "", 1)
+        if re.search(r"(?<![\w-])--insecure\b", text):
+            errors.append(f"{rel(path)}: 不得出現 --insecure")
     for path in MARKDOWN:
         for block in fenced_blocks(path.read_text(encoding="utf-8")):
             for pattern, label in INSECURE:
@@ -232,7 +327,7 @@ def check_no_insecure_tls() -> None:
 
 
 for check in (check_dependencies_documented, check_env_documented, check_versions, check_removed_paths,
-              check_markdown_paths, check_skills, check_pipelines, check_no_insecure_tls):
+              check_markdown_paths, check_skills, check_client_templates, check_compose, check_setup, check_no_insecure_tls):
     check()
 if errors:
     print("scripts/check.py 發現問題：", *errors, sep="\n  - ", file=sys.stderr)

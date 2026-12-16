@@ -784,27 +784,29 @@ async fn correlation_checks(es: &EsClient, catalog: &Catalog, now: Timestamp) {
     println!("✓ pivot_entity_summary cidr / email (multi-valued) / domain / sid / none");
 }
 
-/// Every ```esql block under skills/ and pipelines/ must pass the guard and run on real ES.
+/// Every ```esql block in skills/*/SKILL.md must pass the guard and run on real ES.
 async fn skill_patterns_run(es: &EsClient, catalog: &Catalog, now: Timestamp) {
     let Ok(dir) = std::env::var("ESQL_DOCS_DIR") else {
         eprintln!("ESQL_DOCS_DIR not set; skipping documented ES|QL check");
         return;
     };
-    let mut files = vec![];
-    let mut stack = vec![std::path::PathBuf::from(dir)];
-    while let Some(path) = stack.pop() {
-        if path.is_dir() {
-            stack.extend(std::fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
-        } else if path.extension().is_some_and(|e| e == "md") {
-            files.push(path);
-        }
-    }
+    let mut files: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path().join("SKILL.md"))
+        .filter(|path| path.is_file())
+        .collect();
     files.sort();
     // Findings the seed data must produce (not just "the query parses").
     let expected: &[(&str, &[&str])] = &[(
-        "pipelines/example-security-analysis/workflow.md",
+        "pipeline-ip-cross-protocol/SKILL.md",
         &["203.0.113.10", "ET SCAN Nmap Scripting Engine"],
     )];
+    for (suffix, _) in expected {
+        assert!(
+            files.iter().any(|f| f.ends_with(suffix)),
+            "{suffix} is gone"
+        );
+    }
     let mut checked = 0;
     for file in files {
         let text = std::fs::read_to_string(&file).unwrap();

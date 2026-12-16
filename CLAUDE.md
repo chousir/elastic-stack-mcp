@@ -2,22 +2,24 @@
 
 ## 專案
 
-自寫 Elastic MCP Server（`es-mcp/`，Rust）＋ 1 個通用 Skill（`skills/`）＋ 分析 workflow（`pipelines/`）＋ airgap 交付（`scripts/`）。
+自寫 Elastic MCP Server（`es-mcp/`，Rust）＋ Skill（`skills/`：1 個通用 Skill 與 `pipeline-*` 分析流程）＋ airgap 交付（`scripts/`）。
 
 ## 固定前提
 
 - Elastic 9.4.2，**Basic 免費授權**：不用 Agent Builder、AI Assistant、付費 connector、`elastic` CLI、官方 Elastic MCP 映像。
 - 資料是 Suricata 8 **原生 EVE 欄位**（`src_ip`，不是 `source.ip`）；索引只有 `alert` / `http` / `mail` / `sip` / `ike` 的 `-rollover-*`。
 - es-mcp 只有 5 個唯讀工具；同一映像支援 stdio 與 Streamable HTTP（`ES_MCP_TRANSPORT`）。
-- MCP 與 Skill 不綁定模型；client：opencode、Open WebUI、Hermes。
-- ES 只用唯讀 API key（role `"cluster": []`）；不得新增跳過憑證驗證的選項。
+- MCP 與 Skill 不綁定模型；client：opencode、Open WebUI、Hermes，都在容器內執行。
+- ES 只用唯讀 API key（key 的 `role_descriptors` 為 `"cluster": []`，不設期限），不支援帳號密碼。
+- `ES_CA_CERT` 有設定就驗證 ES 憑證，未設定則不驗證並警告。
 - 文件與回覆使用繁體中文（台灣用語）。
 
 ## 開發
 
-- **所有建置與測試在 Docker 執行，不在本機跑 cargo**：`es-mcp/scripts/dev.sh fmt|check|test|e2e|image`。
+- **所有建置與測試在 Docker 執行，不在本機跑 cargo**：`es-mcp/scripts/dev.sh fmt|check|test|e2e|e2e-clients|image`。
   - `test`：`scripts/check.py` ＋ fmt、clippy `-D warnings`、單元、wiremock 與 stdio 測試。
-  - `e2e`：ES 9.4.2 端對端，並執行 `skills/` 與 `pipelines/` 中所有 ` ```esql ` 區塊。
+  - `e2e`：ES 9.4.2 端對端，並執行 `skills/*/SKILL.md` 中所有 ` ```esql ` 區塊。
+  - `e2e-clients`：無外網環境中以假模型驅動 opencode 與 Hermes 呼叫 es-mcp，並測試 `verify-offline.sh` 與 `docs/setup.md` 的 API。
 - 規則能用程式當閘門，就寫進 `scripts/check.py` 或 Rust 測試，並從文件刪除該條規則。
 - 程式碼與文件不寫多餘註解；不寫預測類內容（之後、下一步、Phase N、將來）。
 - 模型寫的 ES|QL 由 `src/esql_guard.rs` 檢查；拒絕時用 `Rejection { rule }`，訊息說明怎麼改。

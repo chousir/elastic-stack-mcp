@@ -75,19 +75,19 @@
       <text x="270" y="178" font-size="15" font-weight="700" fill="var(--client)" style="fill:var(--client)">Client</text>
       <g font-size="14">
         <rect x="270" y="192" width="250" height="48" rx="8" fill="var(--panel)" stroke="var(--line)"/>
-        <text x="285" y="221">opencode</text><text x="505" y="221" text-anchor="end" font-size="12" class="muted">stdio 或 HTTP</text>
+        <text x="285" y="221">opencode</text><text x="505" y="221" text-anchor="end" font-size="12" class="muted">HTTP（主機可用 stdio）</text>
         <rect x="270" y="250" width="250" height="48" rx="8" fill="var(--panel)" stroke="var(--line)"/>
-        <text x="285" y="279">Open WebUI</text><text x="505" y="279" text-anchor="end" font-size="12" class="muted">只能 HTTP</text>
+        <text x="285" y="279">Open WebUI</text><text x="505" y="279" text-anchor="end" font-size="12" class="muted">HTTP</text>
         <rect x="270" y="308" width="250" height="48" rx="8" fill="var(--panel)" stroke="var(--line)"/>
-        <text x="285" y="337">Hermes Agent</text><text x="505" y="337" text-anchor="end" font-size="12" class="muted">stdio 或 HTTP</text>
+        <text x="285" y="337">Hermes Agent</text><text x="505" y="337" text-anchor="end" font-size="12" class="muted">HTTP</text>
       </g>
       <text x="270" y="384" font-size="12" class="muted">匯入 client 的文字，交給模型讀：</text>
       <rect x="270" y="394" width="250" height="56" rx="8" fill="var(--know-bg)" stroke="var(--know)" stroke-dasharray="5 4"/>
-      <text x="285" y="417" font-size="14" font-weight="600">Skill</text>
+      <text x="285" y="417" font-size="14" font-weight="600">通用 Skill</text>
       <text x="285" y="438" font-size="12" class="muted">elastic-query-basics：怎麼查</text>
       <rect x="270" y="460" width="250" height="56" rx="8" fill="var(--know-bg)" stroke="var(--know)" stroke-dasharray="5 4"/>
-      <text x="285" y="483" font-size="14" font-weight="600">Pipeline</text>
-      <text x="285" y="504" font-size="12" class="muted">workflow.md：分析步驟與輸出格式</text>
+      <text x="285" y="483" font-size="14" font-weight="600">pipeline Skill</text>
+      <text x="285" y="504" font-size="12" class="muted">pipeline-*：分析步驟與輸出格式</text>
 
       <!-- 模型 -->
       <rect x="620" y="30" width="260" height="90" rx="12" fill="var(--model-bg)" stroke="var(--model)" stroke-width="1.5"/>
@@ -102,7 +102,7 @@
       <g font-size="13">
         <rect x="640" y="232" width="220" height="50" rx="8" fill="var(--panel)" stroke="var(--line)"/>
         <text x="655" y="253" font-weight="600">HTTP 模式</text>
-        <text x="655" y="272" font-size="12" class="muted">K8s 共用服務，Bearer token</text>
+        <text x="655" y="272" font-size="12" class="muted">K8s 或單機 Docker，Bearer token</text>
         <rect x="640" y="290" width="220" height="50" rx="8" fill="var(--panel)" stroke="var(--line)"/>
         <text x="655" y="311" font-weight="600">stdio 模式</text>
         <text x="655" y="330" font-size="12" class="muted">client 本機 docker run -i --rm</text>
@@ -138,19 +138,19 @@
         <line x1="882" y1="360" x2="938" y2="360" marker-end="url(#arrow)" marker-start="url(#arrow)"/>
       </g>
       <g font-size="12" class="muted" text-anchor="middle">
-        <text x="545" y="100" text-anchor="end">問題、Skill、Pipeline、</text>
+        <text x="545" y="100" text-anchor="end">問題、Skill、</text>
         <text x="545" y="116" text-anchor="end">工具定義</text>
         <text x="580" y="290">MCP</text>
         <text x="580" y="320">工具呼叫</text>
         <text x="910" y="340">HTTPS</text>
-        <text x="910" y="385">CA 驗證</text>
+        <text x="910" y="385">CA 選用</text>
         <text x="910" y="401">唯讀</text>
         <text x="910" y="417">API key</text>
       </g>
     </svg>
     <div class="legend">
       <span style="--c: var(--client)">client：分析人員操作的介面</span>
-      <span style="--c: var(--know)">Skill／Pipeline：純文字，教模型怎麼查、查什麼</span>
+      <span style="--c: var(--know)">Skill：純文字，教模型怎麼查、查什麼</span>
       <span style="--c: var(--model)">模型：決定呼叫哪個工具</span>
       <span style="--c: var(--mcp)">es-mcp：實際查詢並擋掉不安全的查詢</span>
       <span style="--c: var(--es)">Elasticsearch：資料來源</span>
@@ -160,12 +160,12 @@
   <h2>一次查詢怎麼跑</h2>
   <ol class="steps">
     <li style="--c: var(--client)"><div><b>分析人員提問</b><small>例：「分析 203.0.113.10 過去 24 小時在各協定的活動」</small></div></li>
-    <li style="--c: var(--client)"><div><b>client 把問題交給模型</b><small>一併附上 Skill、Pipeline 與 es-mcp 5 個工具的說明</small></div></li>
-    <li style="--c: var(--model)"><div><b>模型依 Pipeline 決定第一步</b><small>呼叫 <code>pivot_entity_summary</code>，看這個 IP 在哪些協定有事件</small></div></li>
+    <li style="--c: var(--client)"><div><b>client 把問題交給模型</b><small>一併附上各 Skill 的描述與 es-mcp 5 個工具的說明</small></div></li>
+    <li style="--c: var(--model)"><div><b>模型選用符合描述的 pipeline</b><small>載入後依第一步呼叫 <code>pivot_entity_summary</code>，看這個 IP 在哪些協定有事件</small></div></li>
     <li style="--c: var(--mcp)"><div><b>es-mcp 檢查後查詢</b><small>確認 client 身分、檢查查詢、加上時間窗與列數上限，以唯讀 API key 經 HTTPS 查 Elasticsearch</small></div></li>
     <li style="--c: var(--mcp)"><div><b>結果整理後回傳</b><small>超過上限截斷並註明；log 內容跳脫後標記為不可信資料，避免被當成指令</small></div></li>
     <li style="--c: var(--model)"><div><b>模型繼續下一步</b><small><code>run_guarded_esql</code> 取明細，再用 <code>correlate_by_flow</code> 依連線串成時間軸；查詢被拒時依提示修正重試</small></div></li>
-    <li style="--c: var(--client)"><div><b>輸出報告</b><small>依 Pipeline 的輸出格式：時間軸、告警、結論與查詢範圍</small></div></li>
+    <li style="--c: var(--client)"><div><b>輸出報告</b><small>依 pipeline 的輸出格式：時間軸、告警、結論與查詢範圍</small></div></li>
   </ol>
 
   <h2>交付到 airgap 環境</h2>
@@ -184,10 +184,10 @@
       <h3>離線端</h3>
       <ol>
         <li>解開 tar，<code>docker load</code> 載入映像，<code>git clone</code> 取回 repo</li>
-        <li>建立唯讀 API key、取得 ES 的 CA</li>
-        <li><code>verify-offline.sh</code> 驗證檔案、映像、連線、權限與 es-mcp</li>
-        <li>部署 es-mcp：K8s（HTTP）或不部署（stdio）</li>
-        <li>設定 client，匯入 Skill 與 Pipeline，開始分析</li>
+        <li>在 Kibana 建立唯讀 API key</li>
+        <li><code>verify-offline.sh</code> 驗證檔案、映像、連線、權限、es-mcp 與模型</li>
+        <li>啟動 es-mcp：單機 compose 或 K8s</li>
+        <li>設定 client，匯入 Skill，開始分析</li>
       </ol>
     </div>
     <div class="carry">tar 與 .sha256 搬進 airgap 環境 → 離線端不需要建置，直接使用 <code>es-mcp:dev</code></div>
@@ -196,19 +196,19 @@
   <h2>es-mcp 的兩種執行方式</h2>
   <table>
     <tr><th></th><th>HTTP</th><th>stdio</th></tr>
-    <tr><td>跑在哪裡</td><td>K8s，長駐服務</td><td>client 所在主機，client 每次啟動一個容器</td></tr>
-    <tr><td>適合</td><td>多人共用</td><td>個人使用</td></tr>
-    <tr><td>可用的 client</td><td>opencode、Open WebUI、Hermes Agent</td><td>opencode、Hermes Agent</td></tr>
+    <tr><td>跑在哪裡</td><td>K8s 或單機 Docker，長駐服務</td><td>client 所在主機，client 每次啟動一個容器</td></tr>
+    <tr><td>適合</td><td>多人共用；client 在容器內</td><td>個人使用</td></tr>
+    <tr><td>可用的 client</td><td>opencode、Open WebUI、Hermes Agent</td><td>裝在主機上的 opencode</td></tr>
     <tr><td>client 身分</td><td>Bearer token，每個 client 一組</td><td>容器啟動參數 <code>ES_MCP_CLIENT_NAME</code></td></tr>
-    <tr><td>API key 放哪裡</td><td>K8s Secret</td><td>client 主機的 <code>~/.config/es-mcp/</code></td></tr>
+    <tr><td>API key 放哪裡</td><td>K8s Secret，或主機的 <code>~/.config/es-mcp/</code></td><td>client 主機的 <code>~/.config/es-mcp/</code></td></tr>
   </table>
 
   <h2>誰負責什麼</h2>
   <table>
     <tr><th>部分</th><th>負責</th><th>不負責</th></tr>
     <tr><td><span class="tag" style="--c: var(--mcp); --b: var(--mcp-bg)">es-mcp</span></td><td>能查哪些索引、查詢是否安全、輸出大小、稽核紀錄</td><td>分析邏輯</td></tr>
-    <tr><td><span class="tag" style="--c: var(--know); --b: var(--know-bg)">Skill</span></td><td>通用查詢技巧：先看欄位、ES|QL 寫法、時間範圍、錯誤重試</td><td>特定協定或資安知識</td></tr>
-    <tr><td><span class="tag" style="--c: var(--know); --b: var(--know-bg)">Pipeline</span></td><td>特定分析任務：輸入、步驟、工具順序、輸出格式、資料注意事項</td><td>能否查到資料（由 es-mcp 決定）</td></tr>
+    <tr><td><span class="tag" style="--c: var(--know); --b: var(--know-bg)">通用 Skill</span></td><td>通用查詢技巧：先看欄位、ES|QL 寫法、時間範圍、錯誤重試</td><td>特定協定或資安知識</td></tr>
+    <tr><td><span class="tag" style="--c: var(--know); --b: var(--know-bg)">pipeline Skill</span></td><td>特定分析任務：輸入、步驟、工具順序、輸出格式、資料注意事項</td><td>能否查到資料（由 es-mcp 決定）</td></tr>
     <tr><td><span class="tag" style="--c: var(--model); --b: var(--model-bg)">模型</span></td><td>理解問題、選工具、寫 ES|QL、整理報告</td><td>直接連 Elasticsearch</td></tr>
   </table>
 </main>

@@ -1,3 +1,12 @@
+---
+name: pipeline-ip-cross-protocol
+description: >
+  分析指定 IP 或 CIDR 在 alert、http、mail、sip、ike 五個協定的活動，依連線（flow_id）串成告警前後的時間軸。
+  適用：使用者給了 IP 或網段，想知道它做了什麼、哪些連線有告警、同一連線還發生什麼。
+  輸入：一個 IPv4／IPv6 位址或 CIDR（必填）、時間範圍（預設 24h）。時間範圍上限：總覽 7 天，明細每次 24 小時。
+  不適用：沒有 IP 的問題，例如只有網域、email 或規則編號。
+---
+
 # 指定 IP 的跨協定事件關聯
 
 ## 目的
@@ -30,9 +39,9 @@
    （或 `time_from`／`time_to`）。記下：
    - 有事件的協定、各協定事件數、首次與最後時間。
    - Top 關聯對象。
-   - 0 筆時依 `elastic-query-basics` 第 6 節檢查後結束，輸出「查無事件」與查詢範圍。
+   - 0 筆時載入 `elastic-query-basics`，依第 6 節檢查後結束，輸出「查無事件」與查詢範圍。
 
-2. **明細**：只查步驟 1 有事件的協定，用 `run_guarded_esql`。
+2. **明細**：這一步先載入 `elastic-query-basics`。只查步驟 1 有事件的協定，用 `run_guarded_esql`。
    - 時間窗超過 24 小時時，以步驟 1 的首次／最後時間縮到 24 小時內，或分段查詢。
    - 先看各協定分布，再取告警明細與 `flow_id`：
 

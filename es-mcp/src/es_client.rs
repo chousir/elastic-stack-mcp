@@ -5,7 +5,7 @@
 
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use reqwest::{
     Method, StatusCode,
     header::{AUTHORIZATION, HeaderMap, HeaderValue},
@@ -175,16 +175,22 @@ impl EsClient {
         let mut headers = HeaderMap::new();
         headers.insert(AUTHORIZATION, auth);
 
-        let mut builder = reqwest::Client::builder()
+        let builder = reqwest::Client::builder()
             .default_headers(headers)
             .timeout(cfg.request_timeout)
             .connect_timeout(std::time::Duration::from_secs(5))
             .user_agent(concat!("es-mcp/", env!("CARGO_PKG_VERSION")));
-        if let Some(pem) = &cfg.ca_cert_pem {
-            for cert in reqwest::Certificate::from_pem_bundle(pem).context("parsing ES_CA_CERT")? {
-                builder = builder.add_root_certificate(cert);
+        let builder = match &cfg.ca_cert_pem {
+            Some(pem) => {
+                let certs =
+                    reqwest::Certificate::from_pem_bundle(pem).context("parsing ES_CA_CERT")?;
+                ensure!(!certs.is_empty(), "ES_CA_CERT contains no certificate");
+                certs
+                    .into_iter()
+                    .fold(builder, reqwest::ClientBuilder::add_root_certificate)
             }
-        }
+            None => builder.danger_accept_invalid_certs(true),
+        };
         Ok(Self {
             http: builder.build().context("building HTTP client")?,
             base_url: cfg.url.clone(),

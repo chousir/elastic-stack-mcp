@@ -1,6 +1,16 @@
+model:
+  provider: custom
+  default: qwen4
+  base_url: "${VLLM_BASE_URL}"
+  api_key: "${VLLM_API_KEY}"
+  context_length: 65536
+
+# ES_MCP_URL
+#   單機 compose：http://es-mcp:8080/mcp
+#   K8s：         http://es-mcp.soc.svc:8080/mcp
 mcp_servers:
   soc_es:
-    url: "http://es-mcp.soc.svc:8080/mcp"
+    url: "${ES_MCP_URL}"
     headers:
       Authorization: "Bearer ${ES_MCP_TOKEN}"
     timeout: 120

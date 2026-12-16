@@ -1,0 +1,79 @@
+# 單機 HTTP 版 es-mcp 與 client。步驟見 docs/setup.md。
+#   docker compose --env-file ~/.config/es-mcp/setup.env -f es-mcp/docker/compose.yaml up -d es-mcp
+# 驗證 ES 憑證時再加 -f es-mcp/docker/compose.ca.yaml。
+name: es-mcp
+
+services:
+  es-mcp:
+    image: es-mcp:dev
+    restart: unless-stopped
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    cpus: 1
+    mem_limit: 256m
+    ports:
+      - "127.0.0.1:${ES_MCP_PORT:-8080}:8080"
+    environment:
+      ES_URL: ${ES_URL:?}
+      ES_API_KEY_FILE: /run/secrets/es-api-key
+      ES_MCP_TRANSPORT: http
+      ES_MCP_CLIENT_TOKENS_FILE: /run/secrets/tokens
+      ES_MCP_ALLOWED_HOSTS: localhost,127.0.0.1,es-mcp
+    volumes:
+      - ../config:/etc/es-mcp:ro
+      - type: bind
+        source: ${ES_MCP_SECRETS_DIR:-~/.config/es-mcp}/es-api-key
+        target: /run/secrets/es-api-key
+        read_only: true
+        bind: { create_host_path: false }
+      - type: bind
+        source: ${ES_MCP_SECRETS_DIR:-~/.config/es-mcp}/tokens
+        target: /run/secrets/tokens
+        read_only: true
+        bind: { create_host_path: false }
+
+  opencode:
+    profiles: [opencode]
+    image: ghcr.io/anomalyco/opencode:1.19.6
+    depends_on: [es-mcp]
+    stdin_open: true
+    tty: true
+    working_dir: /work
+    environment:
+      VLLM_BASE_URL: ${VLLM_BASE_URL:-}
+      VLLM_API_KEY: ${VLLM_API_KEY:-}
+      ES_MCP_URL: http://es-mcp:8080/mcp
+      ES_MCP_TOKEN: ${OPENCODE_ES_MCP_TOKEN:-}
+    volumes:
+      - ${OPENCODE_DIR:-~/opencode}:/work
+      - opencode-data:/root/.local/share/opencode
+
+  hermes:
+    profiles: [hermes]
+    image: nousresearch/hermes-agent:v1.0.1
+    depends_on: [es-mcp]
+    restart: unless-stopped
+    command: [gateway, run]
+    environment:
+      HERMES_UID: ${HERMES_UID:-1000}
+      HERMES_GID: ${HERMES_GID:-1000}
+    volumes:
+      - ${HERMES_DIR:-~/.hermes}:/opt/data
+
+  open-webui:
+    profiles: [webui]
+    image: ghcr.io/open-webui/open-webui:v0.14.0
+    depends_on: [es-mcp]
+    restart: unless-stopped
+    ports:
+      - "${OPEN_WEBUI_LISTEN:-127.0.0.1:3000}:8080"
+    environment:
+      OFFLINE_MODE: "true"
+    volumes:
+      - open-webui:/app/backend/data
+
+volumes:
+  opencode-data:
+  open-webui:

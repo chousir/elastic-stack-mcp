@@ -4,45 +4,31 @@ opencode 1.19.6（已實測設定載入、`mcp list` 連線、skill 載入與權
 
 | 檔案 | 用途 |
 | :--- | :--- |
-| `opencode.local.json` | stdio：opencode 在本機執行 `docker run -i --rm es-mcp:dev` |
-| `opencode.remote.json` | HTTP：連 K8s 的 es-mcp（經 Ingress） |
+| `opencode.remote.json` | HTTP：連單機 compose 或 K8s 的 es-mcp；opencode 在容器內時用這份 |
+| `opencode.local.json` | stdio：執行 `docker run -i --rm es-mcp:dev`，只適用於 opencode 直接裝在有 Docker 的主機上 |
 | `.opencode/agents/soc-analyst.md` | 唯讀分析 agent |
 
-## 設定
+設定步驟見 [docs/setup.md](../../docs/setup.md) 的 E1。`skills/` 的每個目錄都複製到 `.opencode/skills/`，soc-analyst 依 `description` 選用 pipeline。
 
-1. 選一份範本複製為工作目錄的 `opencode.json`，一併複製 `.opencode/`。
-2. Skill 與 pipeline：
+## 環境變數
 
-   ```bash
-   mkdir -p .opencode/skills && cp -r <repo>/skills/elastic-query-basics .opencode/skills/
-   cp -r <repo>/pipelines .
-   ```
+單機 compose 會自動帶入；其他情況自行設定，不寫進設定檔或 git。
 
-3. 環境變數（不寫進設定檔或 git）：
+| 變數 | 範本 | 值 |
+| :--- | :--- | :--- |
+| `VLLM_BASE_URL` | 兩者 | `http://<vllm-host>:8000/v1` |
+| `VLLM_API_KEY` | 兩者 | vLLM 沒有設 key 時可不設定 |
+| `ES_MCP_URL` | remote | 單機 compose：`http://es-mcp:8080/mcp`；K8s：`https://es-mcp.soc.example/mcp`（Ingress） |
+| `ES_MCP_TOKEN` | remote | `tokens` 中 `opencode:` 那一行的 token；多人時每人一組 `opencode-<使用者>:<token>`，刪掉該行並重啟 es-mcp 即撤銷 |
+| `NODE_EXTRA_CA_CERTS` | remote | Ingress 使用私有 CA 時，CA 檔路徑 |
+| `ES_URL`、`ES_MCP_SECRETS_DIR` | local | ES 位址；內含 `es-api-key` 的目錄 |
 
-   | 範本 | 變數 |
-   | :--- | :--- |
-   | local | `ES_MCP_SECRETS_DIR`（內含 `es-api-key`、`ca.crt`，見 `download.md`）、`ES_URL` |
-   | remote | `ES_MCP_URL`（例如 `https://es-mcp.soc.example/mcp`）、`ES_MCP_TOKEN` |
+local 範本預設不驗證 ES 憑證。要驗證時在 `command` 的 `es-mcp:dev` 之前加入：
 
-   remote 用私有 CA 時加 `NODE_EXTRA_CA_CERTS=/path/to/ca.crt`。
-
-4. 確認：
-
-   ```bash
-   opencode mcp list        # soc-es 為 connected；remote 回 401 表示 token 錯誤
-   opencode debug skill     # 列出 elastic-query-basics
-   opencode agent list      # 有 soc-analyst (primary)
-   ```
-
-5. 啟動後按 Tab 切到 `soc-analyst` 再提問。
-
-## remote 的伺服器端
-
-- token：每位工程師一組 `opencode-<使用者>:<token>`，寫進 `es-mcp-client-tokens` Secret；撤銷時刪掉該行並重啟 Pod。
-  產生：`python3 -c 'import secrets;print(secrets.token_hex(24))'`。
-- Ingress：參考 `es-mcp/k8s/ingress.example.yaml`（不在 kustomization 內），主機名稱加到 `ES_MCP_ALLOWED_HOSTS`。
-- NetworkPolicy：`networkpolicy.yaml` 的 `ingress-nginx` 改成實際的 ingress controller namespace。
+```json
+"-v", "{env:ES_MCP_SECRETS_DIR}/ca.crt:/run/secrets/ca.crt:ro",
+"-e", "ES_CA_CERT=/run/secrets/ca.crt",
+```
 
 ## 設定說明
 
@@ -56,14 +42,14 @@ soc-analyst 的權限依序比對，最後符合的規則生效：
 | 權限 | 設定 | 原因 |
 | :--- | :--- | :--- |
 | `*` | deny | 關閉 shell、編輯、寫檔、網路 |
-| `read` | allow（`.env` 除外） | 讀 skill 與 pipeline |
-| `skill` | 只開放 `elastic-query-basics` | |
+| `read` | allow（`.env` 除外） | 讀 Skill 目錄中的檔案 |
+| `skill` | 只開放 `elastic-query-basics` 與 `pipeline-*` | 新增的 pipeline 不需改 agent |
 | `soc-es_*` | allow | es-mcp 工具（全部唯讀） |
-| `todowrite`、`question` | allow | 規劃步驟、向使用者確認 |
+| `todowrite`、`question` | allow | 規劃步驟；候選 pipeline 不只一份時由使用者選（`opencode run` 沒有 question 工具，要在訊息中指名 pipeline） |
 
 ## 模型
 
-透過 OpenAI 相容 API 連 vLLM v0.35.0，模型要支援 function calling：vLLM 加 `--enable-auto-tool-choice` 與對應的 `--tool-call-parser`。
+範本使用 `vllm/qwen4`，context 65536。vLLM 啟動參數見 [clients/vllm](../vllm/README.md)。
 
 ## 隔離
 

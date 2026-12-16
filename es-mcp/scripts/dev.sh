@@ -5,6 +5,7 @@
 #   scripts/dev.sh test   # repo rules (../scripts/check.py), fmt --check, clippy -D warnings, unit + integration tests
 #   scripts/dev.sh image  # runtime image es-mcp:dev
 #   scripts/dev.sh e2e    # end-to-end against a real Elasticsearch 9.4.2 (docker compose)
+#   scripts/dev.sh e2e-clients  # opencode and Hermes without internet, a fake model, es-mcp and Elasticsearch over TLS
 #
 # Airgap: ES_MCP_OFFLINE=1 uses the loaded es-mcp:deps image (Rust toolchain and
 # every crate from Cargo.lock) and builds with the network disabled. Changing
@@ -48,8 +49,11 @@ case "${1:-test}" in
   e2e)
     exec e2e/run.sh
     ;;
+  e2e-clients)
+    exec e2e-clients/run.sh
+    ;;
   *)
-    echo "usage: $0 {fmt|check|test|image|e2e}" >&2
+    echo "usage: $0 {fmt|check|test|image|e2e|e2e-clients}" >&2
     exit 2
     ;;
 esac

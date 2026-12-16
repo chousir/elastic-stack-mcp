@@ -3,6 +3,7 @@
 
 use std::{
     collections::BTreeMap,
+    ffi::OsString,
     net::SocketAddr,
     path::{Path, PathBuf},
     time::Duration,
@@ -47,7 +48,8 @@ pub struct EsConfig {
     pub url: String,
     /// Encoded API key (the `encoded` value returned by `POST /_security/api_key`).
     pub api_key: String,
-    /// Extra root CA in PEM form (ECK `<cluster>-es-http-certs-public`).
+    /// CA in PEM form (ECK `<cluster>-es-http-certs-public`); `None` turns
+    /// certificate verification off.
     pub ca_cert_pem: Option<Vec<u8>>,
     pub request_timeout: Duration,
 }
@@ -337,12 +339,7 @@ impl AppConfig {
         let es = EsConfig {
             url: required_env("ES_URL")?.trim_end_matches('/').to_owned(),
             api_key: read_api_key()?,
-            ca_cert_pem: match std::env::var_os("ES_CA_CERT") {
-                Some(path) => Some(
-                    std::fs::read(&path).with_context(|| format!("reading ES_CA_CERT {path:?}"))?,
-                ),
-                None => None,
-            },
+            ca_cert_pem: read_ca_cert(std::env::var_os("ES_CA_CERT"))?,
             request_timeout: Duration::from_secs(
                 env_or(
                     "ES_REQUEST_TIMEOUT_SECS",
@@ -400,7 +397,7 @@ fn check_es_url(url: &str, allow_http: bool) -> Result<()> {
         ensure!(
             allow_http,
             "ES_URL uses http://: the API key would be sent in clear text. Use https:// \
-             (set ES_CA_CERT for a private CA), or ES_MCP_ALLOW_INSECURE_HTTP=true for local tests only"
+             or ES_MCP_ALLOW_INSECURE_HTTP=true for local tests only"
         );
         rest
     } else {
@@ -431,6 +428,14 @@ fn read_api_key() -> Result<String> {
     let key = key.trim().to_owned();
     ensure!(!key.is_empty(), "Elasticsearch API key is empty");
     Ok(key)
+}
+
+/// An empty value counts as unset: client templates expand missing variables to "".
+/// A path that cannot be read is an error, never a silent fallback to no verification.
+fn read_ca_cert(path: Option<OsString>) -> Result<Option<Vec<u8>>> {
+    path.filter(|p| !p.is_empty())
+        .map(|p| std::fs::read(&p).with_context(|| format!("reading ES_CA_CERT {p:?}")))
+        .transpose()
 }
 
 fn env_or(name: &str, default: &str) -> String {
@@ -505,6 +510,18 @@ protocols:
         assert!(check_es_url("https://elastic:pw@es:9200", false).is_err());
         assert!(check_es_url("https://", false).is_err());
         assert!(check_es_url("ftp://es", true).is_err());
+    }
+
+    #[test]
+    fn ca_cert_is_optional_but_must_be_readable_when_set() {
+        assert!(read_ca_cert(None).unwrap().is_none());
+        assert!(read_ca_cert(Some("".into())).unwrap().is_none());
+        assert!(read_ca_cert(Some("Cargo.toml".into())).unwrap().is_some());
+        let err = format!(
+            "{:#}",
+            read_ca_cert(Some("/no/such/ca.crt".into())).unwrap_err()
+        );
+        assert!(err.contains("ES_CA_CERT"), "{err}");
     }
 
     #[test]

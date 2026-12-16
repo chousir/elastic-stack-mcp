@@ -26,6 +26,9 @@ async fn main() -> Result<()> {
         .init();
 
     let config = AppConfig::from_env()?;
+    if config.es.ca_cert_pem.is_none() {
+        tracing::warn!("ES_CA_CERT is not set: the Elasticsearch certificate is NOT verified");
+    }
     let es = EsClient::new(&config.es, &config.catalog.limits)?;
     tracing::info!(
         es_url = %config.es.url,
