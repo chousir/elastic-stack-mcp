@@ -1,6 +1,6 @@
 # vLLM
 
-模型服務由環境自備。client 範本使用的模型名稱是 `qwen4`。
+模型服務由環境自備。模型名稱預設是 `qwen4`，與 `ansible/group_vars/all/main.yml` 的 `vllm_model` 相同。
 
 ```yaml
 services:
@@ -31,9 +31,9 @@ services:
 | 項目 | 說明 |
 | :--- | :--- |
 | `VLLM_IMAGE` | 必須是含 `qwen4` parser 的版本；v0.35.0 沒有，會無法啟動 |
-| `--served-model-name` | 與 client 範本的模型名稱相同 |
+| `--served-model-name` | 與 `vllm_model` 相同 |
 | `--enable-auto-tool-choice`、`--tool-call-parser` | 缺少或不符時，模型把工具呼叫寫成一般文字，client 不會執行 |
 | `--max-model-len` | 至少 65536（Hermes 要求 64k 以上） |
-| `--api-key` | 選用；設定後 client 要有 `VLLM_API_KEY` |
+| `--api-key` | 選用；設定後填入 `secrets.yml` 的 `vllm_api_key` |
 
-驗證：`scripts/verify-offline.sh` 第 7 步，見 [docs/setup.md](../../docs/setup.md) 的 D1。
+驗證：playbook 執行的 `scripts/verify-offline.sh` 第 7 步。

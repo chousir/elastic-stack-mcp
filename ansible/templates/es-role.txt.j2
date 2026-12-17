@@ -1,0 +1,8 @@
+PUT _security/role/es-mcp-reader
+{
+  "cluster": [],
+  "indices": [{
+    "names": {{ (lookup('ansible.builtin.file', datasets_file) | from_yaml).datasets.values() | map(attribute='index') | list | to_json }},
+    "privileges": ["read", "view_index_metadata"]
+  }]
+}

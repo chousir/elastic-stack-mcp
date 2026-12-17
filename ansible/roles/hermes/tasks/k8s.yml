@@ -1,0 +1,2 @@
+- name: 在本機以 Docker 執行，連到 K8s 上的 es-mcp
+  ansible.builtin.import_tasks: docker.yml

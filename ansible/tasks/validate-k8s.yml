@@ -1,0 +1,34 @@
+- name: 檢查 K8s 的必填值
+  ansible.builtin.assert:
+    that: problems | length == 0
+    fail_msg: "{{ problems | join('\n') }}"
+    quiet: true
+  vars:
+    problems: "{{ checks | rejectattr('that') | map(attribute='message') | map('regex_replace', '^', '- ') }}"
+    checks:
+      - that: "{{ k8s_es_mcp_image is match('[^/]+[.:][^/]*/.+') }}"
+        message: "k8s_es_mcp_image 要填內部 registry 的映像名稱，例如 registry.internal/es-mcp:dev"
+      - that: "{{ not webui_enabled or k8s_webui_image is match('[^/]+[.:][^/]*/.+') }}"
+        message: "k8s_webui_image 要填內部 registry 的映像名稱，例如 registry.internal/open-webui:v0.14.0"
+      - that: "{{ k8s_kubeconfig is file }}"
+        message: "k8s_kubeconfig 找不到：{{ k8s_kubeconfig }}"
+      - that: "{{ [k8s_es_mcp_service_type, k8s_webui_service_type] | difference(['ClusterIP', 'NodePort', 'LoadBalancer']) | length == 0 }}"
+        message: "k8s_es_mcp_service_type 與 k8s_webui_service_type 只能是 ClusterIP、NodePort 或 LoadBalancer"
+      - that: "{{ k8s_es_mcp_service_type == 'ClusterIP' or k8s_es_mcp_allowed_cidrs | length > 0 }}"
+        message: "k8s_es_mcp_allowed_cidrs 是空的，叢集外連不到 es-mcp：填入允許的來源網段，或把 k8s_es_mcp_service_type 改成 ClusterIP"
+      - that: "{{ not k8s_ingress_host or k8s_ingress_namespace | length > 0 }}"
+        message: "用 Ingress 時要填 k8s_ingress_namespace"
+      - that: "{{ compose_roles | length == 0 or (k8s_exposed and k8s_es_mcp_url is match('https?://')) }}"
+        message: "本機的 Hermes 與 opencode 要從叢集外連到 es-mcp：設定 NodePort、LoadBalancer 或 Ingress，並填 k8s_es_mcp_url；不使用時把 hermes_enabled 與 opencode_enabled 改成 false"
+
+- name: 檢查 namespace
+  ansible.builtin.command:
+    argv: "{{ kubectl + ['get', 'namespace', k8s_namespace, '--ignore-not-found', '-o', 'name'] }}"
+  register: k8s_namespace_check
+  changed_when: false
+
+- name: 建立 namespace
+  ansible.builtin.command:
+    argv: "{{ kubectl + ['create', 'namespace', k8s_namespace] }}"
+  changed_when: true
+  when: k8s_namespace_check.stdout | length == 0

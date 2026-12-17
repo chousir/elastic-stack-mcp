@@ -1,0 +1,18 @@
+model:
+  provider: custom
+  default: {{ vllm_model | to_json }}
+  base_url: "${VLLM_BASE_URL}"
+  api_key: "${VLLM_API_KEY}"
+  context_length: {{ vllm_context_length }}
+
+skills:
+  external_dirs: [/skills]
+
+mcp_servers:
+  es:
+    url: "${ES_MCP_URL}"
+{% if es_mcp_auth_token %}
+    headers:
+      Authorization: "Bearer ${ES_MCP_TOKEN}"
+{% endif %}
+    timeout: 120

@@ -10,6 +10,8 @@
 | `rust:1.100-slim-trixie` | Rust 1.100 | 編譯環境，產生 `es-mcp:deps` |
 | `gcr.io/distroless/cc-debian13:nonroot` | Debian 13 | 執行映像基底 |
 | `docker.elastic.co/elasticsearch/elasticsearch:9.4.2` | 9.4.2 | e2e |
+| `elastic-stack-mcp:ansible-test` | `ansible/tests/Dockerfile`：ansible-core 2.19、ansible-lint 26.11.1、kubeconform v0.8.0、Docker 29.10.2 | playbook 的檢查與實跑 |
+| `rancher/k3s:v1.37.3-k3s1` 與它的系統映像 | v1.37.3 | `e2e-k8s` |
 | bash、git、curl、python3（標準函式庫） | Debian 13 內附 | 腳本與 `scripts/check.py` |
 
 Rust crates（鎖定在 `Cargo.lock`）：
@@ -17,7 +19,7 @@ Rust crates（鎖定在 `Cargo.lock`）：
 | 用途 | crates |
 | :--- | :--- |
 | MCP 與 HTTP | rmcp 3（stdio、Streamable HTTP；關閉 chrono）、axum 0.8、tokio、tokio-util |
-| 連 Elasticsearch | reqwest 0.13（rustls） |
+| 連 Elasticsearch | reqwest 0.13（rustls）、base64 |
 | 設定與資料格式 | serde、serde_json、serde_yaml_ng |
 | 時間 | jiff |
 | log、錯誤、指標 | tracing、tracing-subscriber、anyhow、thiserror、metrics、metrics-exporter-prometheus |
@@ -29,11 +31,14 @@ Rust crates（鎖定在 `Cargo.lock`）：
 ```bash
 scripts/dev.sh fmt     # rustfmt
 scripts/dev.sh check   # 快速 clippy
-scripts/dev.sh test    # scripts/check.py、fmt、clippy -D warnings、單元與 wiremock 測試（含 stdio）
+scripts/dev.sh test    # scripts/check.py、fmt、clippy -D warnings、單元與 wiremock 測試（含 stdio），ansible-lint、以替身執行兩份 playbook、kubeconform
 scripts/dev.sh e2e     # ES 9.4.2 端對端測試（examples/ 的兩份設定），並執行範例 Skill 的所有 ES|QL 區塊
-scripts/dev.sh e2e-clients  # 無外網環境：假模型驅動 opencode 與 Hermes 呼叫 es-mcp，並測試 verify-offline.sh
+scripts/dev.sh e2e-clients  # 無外網的模擬部署主機：照 docs/setup.md 執行 deploy-docker.yml，再以假模型驅動 client
+scripts/dev.sh e2e-k8s      # 同上，對 k3s 執行 deploy-k8s.yml，並測試 NetworkPolicy
 scripts/dev.sh image   # 執行映像 es-mcp:dev
 ```
+
+`e2e-clients` 與 `e2e-k8s` 以特權容器模擬部署主機與 k3s，載入的映像快取在 volume `elastic-stack-mcp-lab-docker`、`elastic-stack-mcp-lab-k3s`（合計約 24 GB，可隨時刪除）。
 
 airgap 內設 `ES_MCP_OFFLINE=1`：使用已載入的 `es-mcp:deps`，建置時停用網路。
 
@@ -43,44 +48,34 @@ airgap 內設 `ES_MCP_OFFLINE=1`：使用已載入的 `es-mcp:deps`，建置時�
 
 | 模式 | 用途 | client 身分 |
 | :--- | :--- | :--- |
-| `http`（預設） | K8s 或單機 compose 的共用服務：`POST /mcp`（Bearer）、`GET /healthz`、`GET /metrics` | token 檔中的名稱 |
-| `stdio` | client 在本機執行 `docker run -i --rm`，stdout 只有 JSON-RPC | `ES_MCP_CLIENT_NAME` |
+| `http`（預設） | playbook 部署的方式：`POST /mcp`、`GET /healthz`、`GET /metrics` | token 檔中的名稱；沒有設定 token 檔時不驗證，名稱是 `anonymous` |
+| `stdio` | 見「進階：stdio」 | `ES_MCP_CLIENT_NAME` |
 
-HTTP：
+手動執行 HTTP 模式（部署請用 playbook）：
 
 ```bash
-docker run --rm -p 8080:8080 \
-  -v "$PWD/tokens:/run/secrets/tokens:ro" -e ES_MCP_CLIENT_TOKENS_FILE=/run/secrets/tokens \
-  -v "$PWD/es-api-key:/run/secrets/es-api-key:ro" -e ES_API_KEY_FILE=/run/secrets/es-api-key \
-  -v "$PWD/datasets.yaml:/etc/es-mcp/datasets.yaml:ro" \
-  -e ES_URL=https://es.example:9200 -e ES_MCP_ALLOWED_HOSTS=es-mcp.example \
+docker run --rm -p 127.0.0.1:8080:8080 \
+  -v "$PWD/es-password:/run/secrets/es-password:ro" -e ES_USERNAME=es-mcp-reader -e ES_PASSWORD_FILE=/run/secrets/es-password \
+  -v "$PWD/datasets.yaml:/etc/es-mcp/datasets.yaml:ro" -e ES_URL=https://es.example:9200 \
   es-mcp:dev
 ```
 
-stdio：
-
-```bash
-docker run -i --rm \
-  -v "$PWD/es-api-key:/run/secrets/es-api-key:ro" -e ES_API_KEY_FILE=/run/secrets/es-api-key \
-  -v "$PWD/datasets.yaml:/etc/es-mcp/datasets.yaml:ro" \
-  -e ES_URL=https://es.example:9200 -e ES_MCP_TRANSPORT=stdio -e ES_MCP_CLIENT_NAME=opencode-alice \
-  es-mcp:dev
-```
-
+驗證 client 時加 `-v "$PWD/tokens:/run/secrets/tokens:ro" -e ES_MCP_CLIENT_TOKENS_FILE=/run/secrets/tokens`。
 驗證 ES 憑證時加 `-v "$PWD/ca.crt:/run/secrets/ca.crt:ro" -e ES_CA_CERT=/run/secrets/ca.crt`。
-容器以 uid 65532 執行，掛載的檔案要對它可讀。
+容器以 uid 65532 執行，掛載的檔案要對它可讀，或加 `--user "$(id -u)"`。
 
 ## 環境變數
 
 | 變數 | 模式 | 說明 |
 | :--- | :--- | :--- |
 | `ES_URL` | 兩者 | 必填，`https://`，URL 不可帶帳密 |
-| `ES_API_KEY_FILE` / `ES_API_KEY` | 兩者 | 唯讀 API key，必填其一；正式環境用 `_FILE` |
+| `ES_USERNAME` 與 `ES_PASSWORD_FILE` / `ES_PASSWORD` | 兩者 | 唯讀使用者的帳號密碼（HTTP Basic）。與 API key 剛好設定一種，否則啟動失敗並說明原因；正式環境用 `_FILE` |
+| `ES_API_KEY_FILE` / `ES_API_KEY` | 兩者 | 選用，以唯讀 API key 取代帳號密碼 |
 | `ES_CA_CERT` | 兩者 | 選用。PEM 檔路徑：用該 CA 驗證 ES 憑證（檔案讀不到或沒有憑證時啟動失敗）。未設定或空字串：不驗證 ES 憑證，啟動時在 stderr 警告。公開 CA 簽發的憑證要驗證時，指向系統的 CA bundle |
 | `ES_MCP_CONFIG_DIR` | 兩者 | `datasets.yaml` 所在目錄，預設 `/etc/es-mcp`。映像沒有內建設定，未掛載時啟動失敗 |
 | `ES_REQUEST_TIMEOUT_SECS` | 兩者 | 單次 ES 請求逾時，預設 30 |
 | `ES_MCP_TRANSPORT` | 兩者 | `http`（預設）或 `stdio` |
-| `ES_MCP_CLIENT_TOKENS_FILE` | http | 必填，每行 `名稱:token`，token 至少 32 字元 |
+| `ES_MCP_CLIENT_TOKENS_FILE` | http | 選用，每行 `名稱:token`，token 至少 32 字元。未設定或空字串：不驗證 client，啟動時在 stderr 警告 |
 | `ES_MCP_ALLOWED_HOSTS` | http | 允許的 `Host`，預設 `localhost,127.0.0.1,::1` |
 | `ES_MCP_LISTEN` | http | 預設 `0.0.0.0:8080` |
 | `ES_MCP_CLIENT_NAME` | stdio | 稽核 log 的 client 名稱，預設 `stdio` |
@@ -110,21 +105,13 @@ docker run -i --rm \
 
 ## 子指令
 
-```bash
-run() {
-  docker run --rm -v "$PWD/es-api-key:/run/secrets/es-api-key:ro" -e ES_API_KEY_FILE=/run/secrets/es-api-key \
-    -e ES_URL=https://es.example:9200 -v "$PWD/datasets.yaml:/etc/es-mcp/datasets.yaml:ro" es-mcp:dev "$@"
-}
-run check-datasets             # 與 ES 比對：索引、時間欄位、設定中的欄位
-run check-datasets --offline   # 只檢查設定，輸出 JSON 摘要
-```
+| 子指令 | 說明 |
+| :--- | :--- |
+| `check-datasets` | 檢查 ES 認證、權限（只有設定中索引的 `read`、`view_index_metadata`），以及 `datasets.yaml` 與 ES 是否相符 |
+| `check-datasets --offline` | 只檢查設定，輸出 JSON 摘要 |
+| `init-dataset --name NAME --index PATTERN` | 讀取索引的 mapping，輸出可直接啟動的草稿；不需要 `datasets.yaml` |
 
-`init-dataset` 讀取索引的 mapping，輸出可直接啟動的草稿，不需要 `datasets.yaml`：
-
-```bash
-docker run --rm -v "$PWD/es-api-key:/run/secrets/es-api-key:ro" -e ES_API_KEY_FILE=/run/secrets/es-api-key \
-  -e ES_URL=https://es.example:9200 es-mcp:dev init-dataset --name fw --index "fw-logs-*" > datasets.yaml
-```
+在部署目錄執行 `docker compose exec -T es-mcp es-mcp check-datasets`。`init-dataset` 的用法見 [../docs/real-env-adaptation.md](../docs/real-env-adaptation.md)。
 
 ## 工具
 
@@ -154,9 +141,34 @@ docker run --rm -v "$PWD/es-api-key:/run/secrets/es-api-key:ro" -e ES_API_KEY_FI
 
 ## 部署
 
-| 方式 | 檔案 |
-| :--- | :--- |
-| 單機 Docker | `docker/compose.yaml`；`docker/compose.ca.yaml` 啟用 ES 憑證驗證 |
-| K8s | `kustomization.yaml` 與 `k8s/`，標示 `CHANGE` 的值要修改 |
+用 `ansible/` 的 playbook 部署到 Docker 或 K8s，步驟見 [../docs/setup.md](../docs/setup.md)。Docker 的服務設定與 K8s manifest 是 `ansible/roles/es_mcp/templates/` 的 template。
 
-步驟（含 API key、token、Secret）見 [../docs/setup.md](../docs/setup.md)，client 設定見 [../clients/](../clients/)。
+## 進階：stdio
+
+client 直接啟動 es-mcp，不經過 HTTP。適用於 opencode 裝在有 Docker 的主機上；playbook 不使用這個模式。stdout 只有 JSON-RPC。
+
+```bash
+docker run -i --rm --user "$(id -u)" \
+  -v "$PWD/es-password:/run/secrets/es-password:ro" -e ES_USERNAME=es-mcp-reader -e ES_PASSWORD_FILE=/run/secrets/es-password \
+  -v "$PWD/datasets.yaml:/etc/es-mcp/datasets.yaml:ro" \
+  -e ES_URL=https://es.example:9200 -e ES_MCP_TRANSPORT=stdio -e ES_MCP_CLIENT_NAME=opencode-alice \
+  es-mcp:dev
+```
+
+opencode 的範本是 [opencode.stdio.json](opencode.stdio.json)，複製成工作目錄的 `opencode.json`，並設定環境變數：
+
+| 變數 | 值 |
+| :--- | :--- |
+| `VLLM_BASE_URL`、`VLLM_API_KEY` | 模型服務；沒有 key 時可不設定 |
+| `ES_URL`、`ES_USERNAME` | ES 位址與唯讀帳號 |
+| `ES_PASSWORD_PATH` | 密碼檔的絕對路徑，要對 uid 65532 可讀 |
+| `DATASETS_PATH` | `datasets.yaml` 的絕對路徑 |
+
+要驗證 ES 憑證時，在 `command` 的 `es-mcp:dev` 之前加入：
+
+```json
+"-v", "/path/to/ca.crt:/run/secrets/ca.crt:ro",
+"-e", "ES_CA_CERT=/run/secrets/ca.crt",
+```
+
+驗證：`scripts/verify-offline.sh --steps 5 --datasets FILE --es-url URL --es-user NAME --es-password-file FILE`。

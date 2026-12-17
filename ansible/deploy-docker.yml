@@ -1,0 +1,41 @@
+- name: 以 Docker 部署 es-mcp 與 client
+  hosts: localhost
+  gather_facts: true
+  gather_subset: ["!all"]
+  tasks:
+    - name: 產生 Kibana role
+      ansible.builtin.import_tasks: tasks/role-json.yml
+    - name: 檢查設定
+      ansible.builtin.import_tasks: tasks/validate.yml
+    - name: 決定要部署的服務
+      ansible.builtin.set_fact:
+        compose_roles: "{{ ['es_mcp'] + client_names }}"
+        es_mcp_client_url: http://es-mcp:8080/mcp
+        verify_target_args: >-
+          {{ ['--steps', '3,4,6,7' ~ (',8' if client_names else ''), '--es-url', es_url, '--mcp-url', 'http://127.0.0.1:' ~ es_mcp_port]
+          + (['--es-user', es_username, '--es-password-file', deploy_dir ~ '/es-mcp/secrets/es-password'] if es_password
+          else ['--api-key-file', deploy_dir ~ '/es-mcp/secrets/es-api-key'])
+          + (['--ca', es_ca_file] if es_ca_file else []) }}
+    - name: 檢查映像
+      ansible.builtin.import_tasks: tasks/images.yml
+    - name: 設定 es-mcp
+      ansible.builtin.import_role: { name: es_mcp, tasks_from: docker }
+    - name: 設定 Open WebUI
+      ansible.builtin.import_role: { name: webui, tasks_from: docker }
+      when: webui_enabled
+    - name: 設定 Hermes
+      ansible.builtin.import_role: { name: hermes, tasks_from: docker }
+      when: hermes_enabled
+    - name: 設定 opencode
+      ansible.builtin.import_role: { name: opencode, tasks_from: docker }
+      when: opencode_enabled
+    - name: 啟動
+      ansible.builtin.import_tasks: tasks/compose-up.yml
+    - name: 匯入 Open WebUI 的 Skill 與模型
+      ansible.builtin.import_role: { name: webui, tasks_from: content }
+      vars:
+        webui_exec: [docker, compose, --project-directory, "{{ deploy_dir }}", exec, -T, open-webui]
+      when: webui_enabled
+    - name: 驗證
+      ansible.builtin.import_tasks: tasks/verify.yml
+      tags: [verify]

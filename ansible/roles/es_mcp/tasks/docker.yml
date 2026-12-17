@@ -1,0 +1,61 @@
+- name: 以 es-mcp 檢查 datasets.yaml
+  ansible.builtin.command:
+    argv:
+      - docker
+      - run
+      - --rm
+      - --network=none
+      - --user={{ run_uid }}:{{ run_gid }}
+      - --volume={{ datasets_file }}:/etc/es-mcp/datasets.yaml:ro
+      - "{{ es_mcp_image }}"
+      - check-datasets
+      - --offline
+  register: es_mcp_config_check
+  changed_when: false
+  failed_when: false
+
+- name: 設定有錯時停止
+  ansible.builtin.assert:
+    that: es_mcp_config_check.rc == 0
+    fail_msg: |-
+      {{ datasets_file }} 無效，修正後重跑：
+      {{ es_mcp_config_check.stderr }}
+    quiet: true
+
+- name: 準備檔案
+  ansible.builtin.import_tasks: files.yml
+
+- name: 建立設定目錄
+  ansible.builtin.file:
+    path: "{{ deploy_dir }}/es-mcp/{{ item }}"
+    state: directory
+    owner: "{{ run_uid }}"
+    group: "{{ run_gid }}"
+    mode: "0700"
+  loop: [config, secrets]
+
+- name: 複製 datasets.yaml
+  ansible.builtin.copy:
+    src: "{{ datasets_file }}"
+    dest: "{{ deploy_dir }}/es-mcp/config/datasets.yaml"
+    owner: "{{ run_uid }}"
+    group: "{{ run_gid }}"
+    mode: "0600"
+
+- name: 寫入 ES 認證、CA 與 client token
+  ansible.builtin.copy:
+    content: "{{ item.value }}"
+    dest: "{{ deploy_dir }}/es-mcp/secrets/{{ item.key }}"
+    owner: "{{ run_uid }}"
+    group: "{{ run_gid }}"
+    mode: "0600"
+  loop: "{{ es_mcp_files | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  no_log: true
+
+- name: 移除不使用的 secret
+  ansible.builtin.file:
+    path: "{{ deploy_dir }}/es-mcp/secrets/{{ item }}"
+    state: absent
+  loop: "{{ ['es-password', 'es-api-key', 'ca.crt', 'tokens'] | difference(es_mcp_files.keys() | list) }}"

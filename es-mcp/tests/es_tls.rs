@@ -4,7 +4,7 @@
 use std::{sync::Arc, time::Duration};
 
 use es_mcp::{
-    config::{EsConfig, Limits},
+    config::{EsAuth, EsConfig, Limits},
     es_client::EsClient,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -106,7 +106,7 @@ fn client(host: &str, port: u16, ca: Option<&str>) -> anyhow::Result<EsClient> {
     EsClient::new(
         &EsConfig {
             url: format!("https://{host}:{port}"),
-            api_key: "dGVzdDprZXk=".into(),
+            auth: EsAuth::ApiKey("dGVzdDprZXk=".into()),
             ca_cert_pem: ca.map(|pem| pem.as_bytes().to_vec()),
             request_timeout: Duration::from_secs(5),
         },

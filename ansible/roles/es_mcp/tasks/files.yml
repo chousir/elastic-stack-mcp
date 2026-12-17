@@ -1,0 +1,31 @@
+- name: 產生 client token
+  ansible.builtin.set_fact:
+    es_mcp_tokens: >-
+      {{ es_mcp_tokens | default({}) | combine({item:
+      lookup('ansible.builtin.password', deploy_dir ~ '/secrets/token-' ~ item, length=48, chars=['ascii_letters', 'digits'])}) }}
+  loop: [openwebui, hermes, opencode, verify]
+  when: es_mcp_auth_token
+  no_log: true
+
+- name: 整理 es-mcp 的 secret
+  ansible.builtin.set_fact:
+    es_mcp_files: >-
+      {{ ({'es-password': es_password} if es_password else {'es-api-key': es_api_key})
+      | combine({'ca.crt': lookup('ansible.builtin.file', es_ca_file) ~ es_mcp_newline} if es_ca_file else {})
+      | combine({'tokens': es_mcp_tokens.items() | map('join', ':') | join(es_mcp_newline) ~ es_mcp_newline} if es_mcp_auth_token else {}) }}
+    es_mcp_salt: "{{ lookup('ansible.builtin.password', deploy_dir ~ '/secrets/config-salt', length=32, chars=['ascii_letters', 'digits']) }}"
+  vars:
+    es_mcp_newline: "\n" # 摺疊字串中的 '\n' 不會變成換行
+  no_log: true
+
+- name: 計算設定的識別碼（內容改變時重啟 es-mcp）
+  ansible.builtin.set_fact:
+    es_mcp_config_id: "{{ (es_mcp_salt ~ lookup('ansible.builtin.file', datasets_file) ~ es_mcp_files | to_json) | hash('sha256') }}"
+
+- name: 存放模型服務的 API key（供驗證使用）
+  ansible.builtin.copy:
+    content: "{{ vllm_api_key }}"
+    dest: "{{ deploy_dir }}/secrets/vllm-api-key"
+    mode: "0600"
+  when: vllm_api_key | length > 0
+  no_log: true

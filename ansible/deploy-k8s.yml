@@ -1,0 +1,55 @@
+- name: 部署 es-mcp 與 Open WebUI 到 K8s
+  hosts: localhost
+  gather_facts: true
+  gather_subset: ["!all"]
+  vars:
+    kubectl: [kubectl, --kubeconfig, "{{ k8s_kubeconfig }}", -n, "{{ k8s_namespace }}"]
+    k8s_exposed: "{{ k8s_es_mcp_service_type != 'ClusterIP' or k8s_ingress_host | length > 0 }}"
+  tasks:
+    - name: 產生 Kibana role
+      ansible.builtin.import_tasks: tasks/role-json.yml
+    - name: 檢查設定
+      ansible.builtin.import_tasks: tasks/validate.yml
+    - name: 決定要部署的服務
+      ansible.builtin.set_fact:
+        compose_roles: "{{ client_names | reject('equalto', 'webui') | list }}"
+        es_mcp_client_url: "{{ k8s_es_mcp_url | regex_replace('/(mcp/?)?$', '') }}/mcp"
+        verify_target_args: >-
+          {{ ['--steps', '4,6,7' ~ (',8' if client_names else ''), '--k8s-namespace', k8s_namespace, '--kubeconfig', k8s_kubeconfig] }}
+    - name: 檢查 K8s 設定
+      ansible.builtin.import_tasks: tasks/validate-k8s.yml
+    - name: 檢查本機 client 的映像
+      ansible.builtin.import_tasks: tasks/images.yml
+    - name: 部署 es-mcp
+      ansible.builtin.import_role: { name: es_mcp, tasks_from: k8s }
+    - name: 部署 Open WebUI
+      ansible.builtin.import_role: { name: webui, tasks_from: k8s }
+      when: webui_enabled
+    - name: 停用 Open WebUI（保留 PVC）
+      ansible.builtin.command:
+        argv: "{{ kubectl + ['delete', 'deployment,service,secret', 'open-webui', '--ignore-not-found'] }}"
+      register: k8s_webui_delete
+      changed_when: k8s_webui_delete.stdout is search('deleted')
+      when: not webui_enabled
+    - name: 匯入 Open WebUI 的 Skill 與模型
+      ansible.builtin.import_role: { name: webui, tasks_from: content }
+      vars:
+        webui_exec: "{{ kubectl + ['exec', '-i', 'deployment/open-webui', '--'] }}"
+      when: webui_enabled
+    - name: 在本機設定 Hermes
+      ansible.builtin.import_role: { name: hermes, tasks_from: k8s }
+      when: hermes_enabled
+    - name: 在本機設定 opencode
+      ansible.builtin.import_role: { name: opencode, tasks_from: k8s }
+      when: opencode_enabled
+    - name: 啟動本機 client
+      ansible.builtin.import_tasks: tasks/compose-up.yml
+    - name: 驗證
+      ansible.builtin.import_tasks: tasks/verify.yml
+      tags: [verify]
+    - name: 提醒沒有 client 認證
+      ansible.builtin.debug:
+        msg: |-
+          警告：es-mcp 開放給叢集外連線（{{ 'Ingress ' ~ k8s_ingress_host if k8s_ingress_host else k8s_es_mcp_service_type }}），但 es_mcp_auth_token 是 false。
+          允許網段內的任何人都能查詢 datasets.yaml 中的資料，稽核 log 也分不出是誰。建議在 main.yml 設定 es_mcp_auth_token: true 後重跑。
+      when: k8s_exposed and not es_mcp_auth_token

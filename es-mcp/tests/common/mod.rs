@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use es_mcp::{
-    config::{Catalog, EsConfig},
+    config::{Catalog, EsAuth, EsConfig},
     es_client::EsClient,
     tools::{
         ToolError, ToolOutput,
@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 pub struct Admin {
     pub http: reqwest::Client,
     pub url: String,
-    password: String,
+    pub password: String,
 }
 
 impl Admin {
@@ -43,11 +43,11 @@ impl Admin {
         Some(admin)
     }
 
-    pub fn client(&self, api_key: &str, catalog: &Catalog) -> EsClient {
+    pub fn client(&self, auth: EsAuth, catalog: &Catalog) -> EsClient {
         EsClient::new(
             &EsConfig {
                 url: self.url.clone(),
-                api_key: api_key.to_owned(),
+                auth,
                 ca_cert_pem: None,
                 request_timeout: Duration::from_secs(30),
             },
@@ -100,7 +100,7 @@ pub fn ago(now: Timestamp, minutes: i64) -> String {
     (now - SignedDuration::from_mins(minutes)).to_string()
 }
 
-/// A read-only key for the catalog's indices, as documented in docs/setup.md.
+/// A read-only key for the catalog's indices.
 pub async fn read_only_api_key(admin: &Admin, catalog: &Catalog) -> String {
     let indices: Vec<&str> = catalog
         .datasets
@@ -124,6 +124,31 @@ pub async fn read_only_api_key(admin: &Admin, catalog: &Catalog) -> String {
         )
         .await;
     body["encoded"].as_str().unwrap().to_owned()
+}
+
+pub const READER: (&str, &str) = ("es-mcp-e2e", "e2e-reader-password");
+
+/// A user whose role only reads the catalog's indices, as documented in docs/setup.md.
+pub async fn read_only_user(admin: &Admin, catalog: &Catalog) -> EsAuth {
+    let indices: Vec<&str> = catalog
+        .datasets
+        .values()
+        .map(|d| d.index.as_str())
+        .collect();
+    let (username, password) = READER;
+    let role = json!({
+        "cluster": [],
+        "indices": [{ "names": indices, "privileges": ["read", "view_index_metadata"] }]
+    });
+    let user = json!({ "password": password, "roles": [username] });
+    for (kind, body) in [("role", role), ("user", user)] {
+        let path = format!("/_security/{kind}/{username}");
+        admin.call(reqwest::Method::PUT, &path, Some(body)).await;
+    }
+    EsAuth::Basic {
+        username: username.into(),
+        password: password.into(),
+    }
 }
 
 pub fn ok(result: Result<ToolOutput, ToolError>) -> String {

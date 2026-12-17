@@ -1,0 +1,25 @@
+- name: 套用 Open WebUI 的 manifest
+  ansible.builtin.command:
+    argv: "{{ kubectl + ['apply', '-f', '-'] }}"
+    stdin: "{{ lookup('ansible.builtin.template', 'k8s.yaml.j2') }}"
+  vars:
+    webui_es_mcp_url: http://es-mcp:8080/mcp
+    webui_env: "{{ lookup('ansible.builtin.template', 'webui.env.j2') }}"
+  register: webui_apply
+  changed_when: webui_apply.stdout is search('created|configured')
+  no_log: "{{ not (k8s_debug | default(false)) }}"
+
+- name: 等待 Open WebUI 就緒
+  ansible.builtin.command:
+    argv: "{{ kubectl + ['rollout', 'status', 'deployment/open-webui', '--timeout=600s'] }}"
+  register: webui_rollout
+  changed_when: false
+  failed_when: false
+
+- name: 沒有就緒時停止
+  ansible.builtin.assert:
+    that: webui_rollout.rc == 0
+    fail_msg: |-
+      Open WebUI 沒有就緒：{{ webui_rollout.stderr }}
+      查看：kubectl -n {{ k8s_namespace }} describe pod,pvc -l app.kubernetes.io/name=open-webui
+    quiet: true

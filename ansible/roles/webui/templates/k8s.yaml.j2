@@ -1,0 +1,91 @@
+apiVersion: v1
+kind: Secret
+metadata:
+  name: open-webui
+  namespace: {{ k8s_namespace }}
+type: Opaque
+data:
+{% for line in webui_env.splitlines() if line %}
+  {{ line.split('=', 1)[0] }}: {{ line.split('=', 1)[1] | b64encode | to_json }}
+{% endfor %}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: open-webui
+  namespace: {{ k8s_namespace }}
+  labels: { app.kubernetes.io/name: open-webui }
+spec:
+  accessModes: [ReadWriteOnce]
+{% if k8s_storage_class %}
+  storageClassName: {{ k8s_storage_class }}
+{% endif %}
+  resources:
+    requests: { storage: {{ k8s_webui_storage_size }} }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: open-webui
+  namespace: {{ k8s_namespace }}
+  labels: { app.kubernetes.io/name: open-webui }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: open-webui }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: open-webui }
+      annotations: { elastic-mcp/config: "{{ (es_mcp_salt ~ webui_env) | hash('sha256') }}" }
+    spec:
+      automountServiceAccountToken: false
+{% if k8s_image_pull_secret %}
+      imagePullSecrets: [{ name: {{ k8s_image_pull_secret }} }]
+{% endif %}
+      securityContext:
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: open-webui
+          image: {{ k8s_webui_image | to_json }}
+          ports:
+            - { name: http, containerPort: 8080 }
+          envFrom:
+            - secretRef: { name: open-webui }
+          volumeMounts:
+            - { name: data, mountPath: /app/backend/data }
+          startupProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 5
+            failureThreshold: 120
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 30
+            timeoutSeconds: 10
+          resources:
+            requests: { cpu: 250m, memory: 1Gi }
+            limits: { memory: 4Gi }
+          securityContext:
+            allowPrivilegeEscalation: false
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: open-webui }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: open-webui
+  namespace: {{ k8s_namespace }}
+spec:
+  type: {{ k8s_webui_service_type }}
+  selector: { app.kubernetes.io/name: open-webui }
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+{% if k8s_webui_service_type == 'NodePort' %}
+      nodePort: {{ k8s_webui_node_port }}
+{% endif %}

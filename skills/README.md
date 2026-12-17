@@ -7,7 +7,7 @@
 | 通用 Skill | 不以 `pipeline-` 開頭 | 通用查詢技巧，不含特定協定或資安知識 |
 | pipeline Skill | `pipeline-<名稱>` | 一類分析工作的固定步驟、使用的 es-mcp 工具、輸出格式與領域知識 |
 
-新增的 Skill 匯入 client 即可使用，不需修改 agent 設定。
+新增的 Skill 放進 `skills_dir` 即可使用，不需修改 agent 設定；各 client 的生效時機見 [docs/setup.md](../docs/setup.md) 的「新增 pipeline」。
 
 ## 選用規則
 

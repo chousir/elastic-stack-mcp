@@ -9,7 +9,7 @@ use common::{
     run_skill_blocks, summarize_params,
 };
 use es_mcp::{
-    config::Catalog,
+    config::{Catalog, EsAuth},
     es_client::EsClient,
     tools::{
         ToolError,
@@ -260,7 +260,7 @@ async fn tools_work_against_real_elasticsearch() {
     let catalog =
         Catalog::from_yaml(include_str!("../../examples/suricata/datasets.yaml")).unwrap();
     let api_key = read_only_api_key(&admin, &catalog).await;
-    let es = admin.client(&api_key, &catalog);
+    let es = admin.client(EsAuth::ApiKey(api_key.clone()), &catalog);
 
     let text = datasets::run(&catalog).text;
     assert!(text.contains("| flow_id | number |"), "{text}");

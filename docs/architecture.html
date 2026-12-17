@@ -54,7 +54,7 @@
 <body>
 <main>
   <h1>elastic-stack-mcp 架構</h1>
-  <p class="lead">分析人員在 client 中用自然語言提問，模型透過 es-mcp 唯讀查詢 Elasticsearch 裡的 Suricata 資料。</p>
+  <p class="lead">分析人員在 client 中用自然語言提問，模型透過 es-mcp 唯讀查詢 Elasticsearch。</p>
 
   <h2>整體架構</h2>
   <div class="card">
@@ -75,7 +75,7 @@
       <text x="270" y="178" font-size="15" font-weight="700" fill="var(--client)" style="fill:var(--client)">Client</text>
       <g font-size="14">
         <rect x="270" y="192" width="250" height="48" rx="8" fill="var(--panel)" stroke="var(--line)"/>
-        <text x="285" y="221">opencode</text><text x="505" y="221" text-anchor="end" font-size="12" class="muted">HTTP（主機可用 stdio）</text>
+        <text x="285" y="221">opencode</text><text x="505" y="221" text-anchor="end" font-size="12" class="muted">HTTP</text>
         <rect x="270" y="250" width="250" height="48" rx="8" fill="var(--panel)" stroke="var(--line)"/>
         <text x="285" y="279">Open WebUI</text><text x="505" y="279" text-anchor="end" font-size="12" class="muted">HTTP</text>
         <rect x="270" y="308" width="250" height="48" rx="8" fill="var(--panel)" stroke="var(--line)"/>
@@ -102,7 +102,7 @@
       <g font-size="13">
         <rect x="640" y="232" width="220" height="50" rx="8" fill="var(--panel)" stroke="var(--line)"/>
         <text x="655" y="253" font-weight="600">HTTP 模式</text>
-        <text x="655" y="272" font-size="12" class="muted">K8s 或單機 Docker，Bearer token</text>
+        <text x="655" y="272" font-size="12" class="muted">K8s 或單機 Docker，client token 選用</text>
         <rect x="640" y="290" width="220" height="50" rx="8" fill="var(--panel)" stroke="var(--line)"/>
         <text x="655" y="311" font-weight="600">stdio 模式</text>
         <text x="655" y="330" font-size="12" class="muted">client 本機 docker run -i --rm</text>
@@ -144,7 +144,7 @@
         <text x="910" y="340">HTTPS</text>
         <text x="910" y="385">CA 選用</text>
         <text x="910" y="401">唯讀</text>
-        <text x="910" y="417">API key</text>
+        <text x="910" y="417">唯讀帳號</text>
       </g>
     </svg>
     <div class="legend">
@@ -161,7 +161,7 @@
     <li style="--c: var(--client)"><div><b>分析人員提問</b><small>以 examples/suricata 為例：「分析 203.0.113.10 過去 24 小時在各協定的活動」</small></div></li>
     <li style="--c: var(--client)"><div><b>client 把問題交給模型</b><small>一併附上各 Skill 的描述與 es-mcp 6 個工具的說明</small></div></li>
     <li style="--c: var(--model)"><div><b>模型選用符合描述的 pipeline</b><small>載入後依第一步呼叫 <code>summarize_by_key</code>，看這個 IP 在哪些協定有事件</small></div></li>
-    <li style="--c: var(--mcp)"><div><b>es-mcp 檢查後查詢</b><small>確認 client 身分、檢查查詢、加上時間窗與列數上限，以唯讀 API key 經 HTTPS 查 Elasticsearch</small></div></li>
+    <li style="--c: var(--mcp)"><div><b>es-mcp 檢查後查詢</b><small>檢查查詢、加上時間窗與列數上限，以唯讀帳號經 HTTPS 查 Elasticsearch</small></div></li>
     <li style="--c: var(--mcp)"><div><b>結果整理後回傳</b><small>超過上限截斷並註明；資料內容跳脫後標記為不可信資料，避免被當成指令</small></div></li>
     <li style="--c: var(--model)"><div><b>模型繼續下一步</b><small><code>run_guarded_esql</code> 取明細，再用 <code>correlate_by_key</code> 依連線串成時間軸；查詢被拒時依提示修正重試</small></div></li>
     <li style="--c: var(--client)"><div><b>輸出報告</b><small>依 pipeline 的輸出格式：時間軸、告警、結論與查詢範圍</small></div></li>
@@ -183,10 +183,9 @@
       <h3>離線端</h3>
       <ol>
         <li>解開 tar，<code>docker load</code> 載入映像，<code>git clone</code> 取回 repo</li>
-        <li>在 Kibana 建立唯讀 API key，撰寫 <code>datasets.yaml</code></li>
-        <li><code>verify-offline.sh</code> 驗證檔案、映像、連線、權限、資料集、es-mcp 與模型</li>
-        <li>啟動 es-mcp：單機 compose 或 K8s</li>
-        <li>設定 client，匯入 Skill，開始分析</li>
+        <li>在 Kibana 建立唯讀使用者，撰寫 <code>datasets.yaml</code></li>
+        <li>修改變數，執行 Ansible playbook：部署到 Docker 或 K8s，並自動驗證</li>
+        <li>開啟 client，開始分析</li>
       </ol>
     </div>
     <div class="carry">tar 與 .sha256 搬進 airgap 環境 → 離線端不需要建置，直接使用 <code>es-mcp:dev</code></div>
@@ -198,15 +197,15 @@
     <tr><td>跑在哪裡</td><td>K8s 或單機 Docker，長駐服務</td><td>client 所在主機，client 每次啟動一個容器</td></tr>
     <tr><td>適合</td><td>多人共用；client 在容器內</td><td>個人使用</td></tr>
     <tr><td>可用的 client</td><td>opencode、Open WebUI、Hermes Agent</td><td>裝在主機上的 opencode</td></tr>
-    <tr><td>client 身分</td><td>Bearer token，每個 client 一組</td><td>容器啟動參數 <code>ES_MCP_CLIENT_NAME</code></td></tr>
-    <tr><td>API key 放哪裡</td><td>K8s Secret，或主機的 <code>~/.config/es-mcp/</code></td><td>client 主機的 <code>~/.config/es-mcp/</code></td></tr>
+    <tr><td>client 身分</td><td>選用：Bearer token，每個 client 一組</td><td>容器啟動參數 <code>ES_MCP_CLIENT_NAME</code></td></tr>
+    <tr><td>ES 密碼放哪裡</td><td>K8s Secret，或部署目錄中權限 0600 的檔案</td><td>client 主機的檔案</td></tr>
   </table>
 
   <h2>誰負責什麼</h2>
   <table>
     <tr><th>部分</th><th>負責</th><th>不負責</th></tr>
     <tr><td><span class="tag" style="--c: var(--mcp); --b: var(--mcp-bg)">es-mcp</span></td><td>能查哪些索引、查詢是否安全、輸出大小、稽核紀錄</td><td>分析邏輯</td></tr>
-    <tr><td><span class="tag" style="--c: var(--mcp); --b: var(--mcp-bg)">datasets.yaml</span></td><td>有哪些資料集、欄位的意思、關聯鍵、上限</td><td>ES 的權限（由 API key 決定）</td></tr>
+    <tr><td><span class="tag" style="--c: var(--mcp); --b: var(--mcp-bg)">datasets.yaml</span></td><td>有哪些資料集、欄位的意思、關聯鍵、上限</td><td>ES 的權限（由 Kibana 的 role 決定）</td></tr>
     <tr><td><span class="tag" style="--c: var(--know); --b: var(--know-bg)">通用 Skill</span></td><td>通用查詢技巧：先看欄位、ES|QL 寫法、時間範圍、錯誤重試</td><td>特定協定或資安知識</td></tr>
     <tr><td><span class="tag" style="--c: var(--know); --b: var(--know-bg)">pipeline Skill</span></td><td>特定分析任務：輸入、步驟、工具順序、輸出格式、資料注意事項</td><td>能否查到資料（由 es-mcp 決定）</td></tr>
     <tr><td><span class="tag" style="--c: var(--model); --b: var(--model-bg)">模型</span></td><td>理解問題、選工具、寫 ES|QL、整理報告</td><td>直接連 Elasticsearch</td></tr>

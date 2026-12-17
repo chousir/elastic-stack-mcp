@@ -1,0 +1,24 @@
+- name: 寫入管理員登入資料（供匯入與驗證使用）
+  ansible.builtin.copy:
+    content: "{{ {'email': webui_admin_email, 'password': webui_admin_password} | to_json }}"
+    dest: "{{ deploy_dir }}/secrets/webui-admin.json"
+    mode: "0600"
+  no_log: true
+
+- name: 匯入 Skill，建立掛好 Skill 與 es-mcp 的模型 data-analyst
+  ansible.builtin.command:
+    argv: >-
+      {{ [ansible_playbook_python, '-I', role_path ~ '/files/webui.py', 'apply',
+          '--admin', deploy_dir ~ '/secrets/webui-admin.json', '--skills', skills_dir, '--model', vllm_model,
+          '--agent', playbook_dir ~ '/roles/opencode/files/data-analyst.md', '--'] + webui_exec }}
+  register: webui_content
+  changed_when: webui_content.stdout is search('已更新')
+  failed_when: webui_content.rc not in [0, 3]
+
+- name: 管理員無法登入時的手動步驟
+  ansible.builtin.debug:
+    msg: |-
+      警告：{{ webui_content.stderr }}
+      Open WebUI 的密碼在網頁改過時，把新密碼填入 secrets.yml 的 webui_admin_password 後重跑；
+      或手動操作：見 docs/setup.md 的「手動匯入 Open WebUI 的 Skill」。
+  when: webui_content.rc == 3

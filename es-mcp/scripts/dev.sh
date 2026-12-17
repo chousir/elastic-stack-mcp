@@ -2,10 +2,11 @@
 # Development tasks, all inside Docker (no local Rust toolchain needed).
 #   scripts/dev.sh fmt    # rewrite sources with rustfmt
 #   scripts/dev.sh check  # quick clippy (cached target volume), for the edit loop
-#   scripts/dev.sh test   # repo rules (../scripts/check.py), fmt --check, clippy -D warnings, unit + integration tests
+#   scripts/dev.sh test   # repo rules (../scripts/check.py), fmt --check, clippy -D warnings, unit + integration tests, playbooks and manifests
 #   scripts/dev.sh image  # runtime image es-mcp:dev
 #   scripts/dev.sh e2e    # end-to-end against a real Elasticsearch 9.4.2 (docker compose)
-#   scripts/dev.sh e2e-clients  # opencode and Hermes without internet, a fake model, es-mcp and Elasticsearch over TLS
+#   scripts/dev.sh e2e-clients  # docs/setup.md and ansible/deploy-docker.yml on a host without internet, with a fake model
+#   scripts/dev.sh e2e-k8s      # ansible/deploy-k8s.yml on k3s without internet
 #
 # Airgap: ES_MCP_OFFLINE=1 uses the loaded es-mcp:deps image (Rust toolchain and
 # every crate from Cargo.lock) and builds with the network disabled. Changing
@@ -29,6 +30,12 @@ deps_image() {
   fi
 }
 
+ansible_image() {
+  if [[ "${ES_MCP_OFFLINE:-0}" != 1 ]]; then
+    docker build -q -t elastic-stack-mcp:ansible-test ../ansible/tests >/dev/null
+  fi
+}
+
 case "${1:-test}" in
   fmt)
     deps_image
@@ -42,6 +49,8 @@ case "${1:-test}" in
   test)
     python3 -I ../scripts/check.py
     docker build "${build_args[@]}" --target test --build-context examples=../examples -t es-mcp:test .
+    ansible_image
+    docker run --rm --network none -v "$PWD/..:/repo:ro" elastic-stack-mcp:ansible-test bash /repo/ansible/tests/lint.sh
     ;;
   image)
     docker build "${build_args[@]}" -t es-mcp:dev .
@@ -49,11 +58,14 @@ case "${1:-test}" in
   e2e)
     exec e2e/run.sh
     ;;
-  e2e-clients)
-    exec e2e-clients/run.sh
+  e2e-clients | e2e-k8s)
+    ansible_image
+    docker build -q "${build_args[@]}" -t es-mcp:dev . >/dev/null
+    [[ $1 == e2e-k8s ]] && exec ../ansible/tests/e2e-k8s.sh
+    exec ../ansible/tests/e2e-docker.sh
     ;;
   *)
-    echo "usage: $0 {fmt|check|test|image|e2e|e2e-clients}" >&2
+    echo "usage: $0 {fmt|check|test|image|e2e|e2e-clients|e2e-k8s}" >&2
     exit 2
     ;;
 esac

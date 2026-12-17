@@ -1,11 +1,12 @@
 //! Minimal Elasticsearch 9.x client over `reqwest` + rustls.
 //!
-//! Only the endpoints the tools need are wrapped. The client authenticates
-//! with a read-only API key; the ES role is the real permission boundary.
+//! Only the endpoints the tools need are wrapped. The client authenticates with
+//! a read-only user or API key; the ES role is the real permission boundary.
 
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, ensure};
+use base64::{Engine, prelude::BASE64_STANDARD as BASE64};
 use reqwest::{
     Method, StatusCode,
     header::{AUTHORIZATION, HeaderMap, HeaderValue},
@@ -16,7 +17,7 @@ use serde_json::Value;
 use tokio::sync::Semaphore;
 
 use crate::{
-    config::{EsConfig, Limits},
+    config::{EsAuth, EsConfig, Limits},
     field_types::{TypeCache, TypeMap},
 };
 
@@ -57,7 +58,7 @@ fn hint_text(hint: Option<&'static str>) -> String {
 fn hint_for(status: StatusCode, error_type: &str, reason: &str) -> Option<&'static str> {
     let r = reason.to_ascii_lowercase();
     let hint = if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
-        "權限不足：es-mcp 的 API key 不能讀取這個索引。這不是查詢寫法的問題，不要重試，請告知使用者聯絡管理員。"
+        "權限不足：es-mcp 連 ES 用的帳號或 API key 不能讀取這個索引。這不是查詢寫法的問題，不要重試，請告知使用者聯絡管理員。"
     } else if status == StatusCode::TOO_MANY_REQUESTS || error_type == "circuit_breaking_exception"
     {
         "叢集忙碌或查詢佔用記憶體過多：縮小時間範圍、加上 WHERE 條件或改用 STATS 彙總後再試。"
@@ -175,9 +176,29 @@ pub struct FieldCap {
     pub indices: Option<Vec<String>>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct AuthenticateResponse {
+    pub username: String,
+    /// `realm` for a username and password, `api_key` for an API key.
+    pub authentication_type: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PrivilegesResponse {
+    pub cluster: BTreeMap<String, bool>,
+    /// index pattern → (privilege → granted)
+    pub index: BTreeMap<String, BTreeMap<String, bool>>,
+}
+
 impl EsClient {
     pub fn new(cfg: &EsConfig, limits: &Limits) -> Result<Self> {
-        let mut auth = HeaderValue::from_str(&format!("ApiKey {}", cfg.api_key))
+        let auth = match &cfg.auth {
+            EsAuth::ApiKey(key) => format!("ApiKey {key}"),
+            EsAuth::Basic { username, password } => {
+                format!("Basic {}", BASE64.encode(format!("{username}:{password}")))
+            }
+        };
+        let mut auth = HeaderValue::from_str(&auth)
             .context("API key contains characters not allowed in a header")?;
         auth.set_sensitive(true);
         let mut headers = HeaderMap::new();
@@ -305,6 +326,21 @@ impl EsClient {
         };
         let response = request.send().await.map_err(EsError::Transport)?;
         Self::decode(response).await
+    }
+
+    pub async fn authenticate(&self) -> Result<AuthenticateResponse, EsError> {
+        let request = self
+            .http
+            .get(format!("{}/_security/_authenticate", self.base_url));
+        Self::decode(request.send().await.map_err(EsError::Transport)?).await
+    }
+
+    pub async fn has_privileges(&self, body: &Value) -> Result<PrivilegesResponse, EsError> {
+        let request = self
+            .http
+            .post(format!("{}/_security/user/_has_privileges", self.base_url))
+            .json(body);
+        Self::decode(request.send().await.map_err(EsError::Transport)?).await
     }
 
     /// Field types of `index`, cached; `None` when they cannot be read, so

@@ -1,0 +1,18 @@
+- name: 檢查映像已載入本機 Docker
+  ansible.builtin.command:
+    argv: [docker, image, inspect, -f, "{{ '{{.Id}}' }}", "{{ lookup('ansible.builtin.vars', item ~ '_image') }}"]
+  loop: "{{ compose_roles }}"
+  register: image_check
+  changed_when: false
+  failed_when: false
+
+- name: 映像未載入時停止
+  ansible.builtin.assert:
+    that: item.rc == 0
+    fail_msg: |-
+      映像 {{ lookup('ansible.builtin.vars', item.item ~ '_image') }} 無法使用：{{ item.stderr }}
+      先執行 docker load 載入（docs/setup.md 第 1 步），或修改 ansible/group_vars/all/main.yml 的 {{ item.item }}_image。
+    quiet: true
+  loop: "{{ image_check.results }}"
+  loop_control:
+    label: "{{ item.item }}"

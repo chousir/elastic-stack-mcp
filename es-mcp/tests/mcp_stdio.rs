@@ -201,6 +201,69 @@ fn startup_fails_without_datasets_yaml() {
     assert!(stderr.contains("請掛載 datasets.yaml"), "{stderr}");
 }
 
+/// Startup of the real binary in HTTP mode, with `ES_URL` and `datasets.yaml` set.
+fn http_command(vars: &[(&str, &str)]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_es-mcp"));
+    command
+        .env_clear()
+        .env("ES_URL", "https://es.example:9200")
+        .env("ES_MCP_LISTEN", "127.0.0.1:0")
+        .env(
+            "ES_MCP_CONFIG_DIR",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/orders"),
+        )
+        .envs(vars.iter().copied())
+        .stderr(Stdio::piped());
+    command
+}
+
+#[test]
+fn http_startup_fails_with_the_reason() {
+    let key = ("ES_API_KEY", "a2V5");
+    for (vars, expected) in [
+        (&[][..], "沒有設定 Elasticsearch 認證"),
+        (
+            &[key, ("ES_USERNAME", "reader"), ("ES_PASSWORD", "x")],
+            "只能選一種",
+        ),
+        (
+            &[key, ("ES_MCP_CLIENT_TOKENS_FILE", "/no/such/tokens")],
+            "/no/such/tokens",
+        ),
+    ] {
+        let output = http_command(vars).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{vars:?}");
+        assert!(stderr.contains(expected), "{vars:?}: {stderr}");
+    }
+}
+
+#[test]
+fn http_startup_logs_when_clients_are_not_authenticated() {
+    let path = std::env::temp_dir().join(format!("es-mcp-tokens-{}", std::process::id()));
+    std::fs::write(&path, "opencode:0123456789abcdef0123456789abcdef\n").unwrap();
+    for (tokens, warned) in [("", true), (path.to_str().unwrap(), false)] {
+        let mut child = http_command(&[
+            ("ES_USERNAME", "reader"),
+            ("ES_PASSWORD", "x"),
+            ("ES_MCP_CLIENT_TOKENS_FILE", tokens),
+        ])
+        .spawn()
+        .unwrap();
+        thread::sleep(Duration::from_secs(2));
+        child.kill().unwrap();
+        let output = child.wait_with_output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("\"serving\""), "{stderr}");
+        assert_eq!(
+            stderr.contains("clients are NOT authenticated"),
+            warned,
+            "{stderr}"
+        );
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
 #[test]
 fn check_datasets_offline_needs_no_elasticsearch() {
     let output = Command::new(env!("CARGO_BIN_EXE_es-mcp"))

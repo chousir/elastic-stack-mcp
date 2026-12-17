@@ -1,0 +1,26 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "vllm": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "vLLM",
+      "options": { "baseURL": "{env:VLLM_BASE_URL}", "apiKey": "{env:VLLM_API_KEY}" },
+      "models": { {{ vllm_model | to_json }}: { "name": {{ vllm_model | to_json }}, "limit": { "context": {{ vllm_context_length }}, "output": 8192 } } }
+    }
+  },
+  "model": {{ ('vllm/' ~ vllm_model) | to_json }},
+  "mcp": {
+    "es": {
+      "type": "remote",
+      "url": "{env:ES_MCP_URL}",
+      "oauth": false,
+{% if es_mcp_auth_token %}
+      "headers": { "Authorization": "Bearer {env:ES_MCP_TOKEN}" },
+{% endif %}
+      "enabled": true,
+      "timeout": 60000
+    }
+  },
+  "share": "disabled",
+  "autoupdate": false
+}

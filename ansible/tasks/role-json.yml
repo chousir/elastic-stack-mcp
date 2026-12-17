@@ -1,0 +1,24 @@
+- name: 產生 Kibana role（索引取自 datasets.yaml）
+  tags: [es-role, never]
+  block:
+    - name: 檢查 datasets_file
+      ansible.builtin.assert:
+        that: datasets_file is file
+        fail_msg: "datasets_file 找不到：「{{ datasets_file }}」"
+        quiet: true
+
+    - name: 建立部署目錄
+      ansible.builtin.file:
+        path: "{{ deploy_dir }}"
+        state: directory
+        mode: "0700"
+
+    - name: 寫入 es-role.txt
+      ansible.builtin.template:
+        src: templates/es-role.txt.j2
+        dest: "{{ deploy_dir }}/es-role.txt"
+        mode: "0600"
+
+    - name: 下一步
+      ansible.builtin.debug:
+        msg: "把 {{ deploy_dir }}/es-role.txt 的內容貼到 Kibana Dev Tools 執行"

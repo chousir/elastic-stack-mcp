@@ -1,0 +1,38 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: es-mcp-check
+  namespace: {{ k8s_namespace }}
+  labels: { app.kubernetes.io/name: es-mcp-check }
+data:
+  datasets.yaml: {{ lookup('ansible.builtin.file', datasets_file) | to_json }}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: es-mcp-check
+  namespace: {{ k8s_namespace }}
+  labels: { app.kubernetes.io/name: es-mcp-check }
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+{% if k8s_image_pull_secret %}
+  imagePullSecrets: [{ name: {{ k8s_image_pull_secret }} }]
+{% endif %}
+  securityContext: { runAsNonRoot: true, runAsUser: 65532, seccompProfile: { type: RuntimeDefault } }
+  containers:
+    - name: check
+      image: {{ k8s_es_mcp_image | to_json }}
+      args: [check-datasets, --offline]
+      volumeMounts:
+        - { name: config, mountPath: /etc/es-mcp, readOnly: true }
+      resources:
+        requests: { cpu: 50m, memory: 32Mi }
+        limits: { cpu: 500m, memory: 128Mi }
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: { drop: [ALL] }
+  volumes:
+    - name: config
+      configMap: { name: es-mcp-check }

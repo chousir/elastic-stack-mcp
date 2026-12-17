@@ -1,0 +1,13 @@
+# 由 ansible 產生，重跑 playbook 會覆寫。在這個目錄用 docker compose 操作。
+name: elastic-mcp
+
+services:
+{% for role in compose_roles %}
+{% include 'roles/' ~ role ~ '/templates/compose-service.yaml.j2' %}
+
+{% endfor %}
+{% if 'webui' in compose_roles %}
+
+volumes:
+  open-webui:
+{% endif %}

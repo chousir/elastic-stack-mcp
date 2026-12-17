@@ -1,0 +1,15 @@
+  hermes:
+    image: {{ hermes_image | to_json }}
+    restart: unless-stopped
+    command: [gateway, run]
+    extra_hosts: {{ docker_extra_hosts | to_json }}
+    labels:
+      elastic-mcp.config: "{{ hermes_config | hash('sha256') }}"
+    environment:
+      HERMES_UID: "{{ run_uid }}"
+      HERMES_GID: "{{ run_gid }}"
+    env_file:
+      - { path: ./hermes/hermes.env, format: raw }
+    volumes:
+      - { type: bind, source: ./hermes/data, target: /opt/data, bind: { create_host_path: false } }
+      - { type: bind, source: {{ skills_dir | to_json }}, target: /skills, read_only: true, bind: { create_host_path: false } }

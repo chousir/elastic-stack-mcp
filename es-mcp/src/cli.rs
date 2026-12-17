@@ -6,7 +6,10 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::json;
 
 use crate::{
-    config::{Catalog, DatasetDef, EsConfig, Limits, is_field_name, is_ident, is_index_pattern},
+    config::{
+        Catalog, DatasetDef, EsConfig, Limits, is_field_name, is_ident, is_index_pattern,
+        pattern_covers,
+    },
     es_client::{EsClient, FieldCapsResponse},
     field_types::{TypeMap, is_date},
     mcp::tool_names,
@@ -16,9 +19,9 @@ use crate::{
 const USAGE: &str = "用法：
   es-mcp                                        啟動 MCP server
   es-mcp init-dataset --name NAME --index PATTERN  讀 ES 的 mapping，輸出 datasets.yaml 草稿
-  es-mcp check-datasets                         檢查 datasets.yaml 與 ES 是否相符
+  es-mcp check-datasets                         檢查 ES 認證、權限，以及 datasets.yaml 與 ES 是否相符
   es-mcp check-datasets --offline               只檢查設定，輸出 JSON 摘要
-環境變數與 MCP server 相同（ES_URL、ES_API_KEY_FILE、ES_CA_CERT、ES_MCP_CONFIG_DIR）。";
+環境變數與 MCP server 相同（ES_URL、ES_USERNAME、ES_PASSWORD_FILE、ES_CA_CERT、ES_MCP_CONFIG_DIR）。";
 
 pub async fn run(args: &[String]) -> Result<ExitCode> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -64,7 +67,7 @@ fn init_args<'a>(args: &[&'a str]) -> Result<(&'a str, &'a str)> {
 fn draft(name: &str, index: &str, caps: &FieldCapsResponse) -> Result<String> {
     ensure!(
         !caps.indices.is_empty(),
-        "找不到符合 {index} 的索引：索引不存在，或 API key 沒有讀取權限"
+        "找不到符合 {index} 的索引：索引不存在，或沒有讀取權限"
     );
     let rows = summarize(caps);
     let (usable, unusable): (Vec<_>, Vec<_>) = rows.iter().partition(|r| is_field_name(&r.name));
@@ -160,7 +163,21 @@ fn offline_summary(catalog: &Catalog) -> serde_json::Value {
 }
 
 async fn check_datasets(es: &EsClient, catalog: &Catalog) -> Result<ExitCode> {
-    let mut failed = false;
+    let identity = es.authenticate().await.context("ES 認證失敗")?;
+    println!(
+        "  ok: ES 認證成功：{}（{}）",
+        identity.username, identity.authentication_type
+    );
+    let excess = wrong_privileges(es, catalog).await?;
+    let mut failed = !excess.is_empty();
+    if failed {
+        println!(
+            "  失敗: 權限不符，role 只能有 datasets.yaml 中索引的 read 與 view_index_metadata：{}",
+            excess.join("、")
+        );
+    } else {
+        println!("  ok: 權限只有 datasets.yaml 中索引的 read 與 view_index_metadata");
+    }
     for (name, def) in &catalog.datasets {
         match check_dataset(es, catalog, name, def).await {
             Ok((summary, warnings)) => {
@@ -182,6 +199,54 @@ async fn check_datasets(es: &EsClient, catalog: &Catalog) -> Result<ExitCode> {
     })
 }
 
+/// Privileges missing on the configured indices, or granted beyond them.
+async fn wrong_privileges(es: &EsClient, catalog: &Catalog) -> Result<Vec<String>> {
+    const READ: [&str; 2] = ["read", "view_index_metadata"];
+    let allowed: Vec<&str> = catalog
+        .datasets
+        .values()
+        .map(|d| d.index.as_str())
+        .collect();
+    let others: Vec<&str> = [
+        ".kibana*",
+        ".security*",
+        ".async-search*",
+        "logs-*",
+        "metrics-*",
+        "*",
+    ]
+    .into_iter()
+    .filter(|other| !allowed.iter().any(|index| pattern_covers(index, other)))
+    .collect();
+    let body = json!({
+        "cluster": ["monitor", "manage", "manage_security", "manage_api_key", "manage_own_api_key", "all"],
+        "index": [
+            { "names": allowed, "privileges": READ },
+            { "names": allowed, "privileges": [
+                "write", "index", "create", "create_doc", "delete", "manage", "create_index", "delete_index"
+            ] },
+            { "names": others, "privileges": ["read"] },
+        ]
+    });
+    let reply = es.has_privileges(&body).await?;
+    let mut wrong: Vec<String> = reply
+        .cluster
+        .iter()
+        .filter(|(_, granted)| **granted)
+        .map(|(privilege, _)| format!("多了 cluster:{privilege}"))
+        .collect();
+    for (index, privileges) in &reply.index {
+        for (privilege, granted) in privileges {
+            let wanted = READ.contains(&privilege.as_str()) && allowed.contains(&index.as_str());
+            if *granted != wanted {
+                let state = if *granted { "多了" } else { "缺少" };
+                wrong.push(format!("{state} {index}:{privilege}"));
+            }
+        }
+    }
+    Ok(wrong)
+}
+
 async fn check_dataset(
     es: &EsClient,
     catalog: &Catalog,
@@ -191,7 +256,7 @@ async fn check_dataset(
     let caps = es.field_caps(&def.index, "*", None).await?;
     ensure!(
         !caps.indices.is_empty(),
-        "找不到符合 {} 的索引（不存在，或 API key 沒有讀取權限）",
+        "找不到符合 {} 的索引（不存在，或沒有讀取權限）",
         def.index
     );
     let types = TypeMap::new(&caps);

@@ -9,14 +9,15 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SKIP_DIRS = {".git", "target", "packages", "node_modules"}
-TEXT_SUFFIXES = {".md", ".html", ".rs", ".sh", ".py", ".yaml", ".yml", ".json", ".toml", ""}
+TEXT_SUFFIXES = {".md", ".html", ".rs", ".sh", ".py", ".yaml", ".yml", ".json", ".toml", ".j2", ""}
 SKILL_MAX_LINES = 150
 REMOVED_PATHS = [r"soc-skills", r"soc-(?:data-catalog|esql-patterns|alert-triage|protocol-hunting)", r"(?<![\w-])eval/", r"mini-eval", r"suricata_ai_agent_elasticsearch", r"(?<![\w-])pipelines/", r"config\.stdio\.yaml",
-                 r"protocols\.yaml", r"soc-analyst", r"soc[-_]es(?!-http)(?![\w-]*:?\s*# CHANGE)", r"correlate_by_flow", r"pivot_entity_summary", r"UNTRUSTED_LOG_DATA"]
+                 r"protocols\.yaml", r"soc-analyst", r"soc[-_]es(?!-http)(?![\w-]*:?\s*# CHANGE)", r"correlate_by_flow", r"pivot_entity_summary", r"UNTRUSTED_LOG_DATA",
+                 r"es-mcp/(?:k8s|docker|e2e-clients)/", r"kustomiz", r"compose\.ca\.yaml", r"setup\.env", r"opencode\.(?:local|remote)\.json", r"config\.http\.yaml"]
 SRC_FORBIDDEN = re.compile(r"suricata|src_ip|dest_ip|flow_id|community_id|signature_id|alert-rollover|\beve\b|\bsoc\b", re.I)
 PIPELINE_PREFIX = "pipeline-"
 MIN_CONTEXT = 65536
-SETUP_FIELDS = ["執行位置", "可由誰執行", "需要的權限", "指令", "預期結果", "驗證", "失敗時"]
+SETUP_FIELDS = ["執行位置", "指令", "預期結果", "失敗時"]
 GENERIC_SKILL_FORBIDDEN = [
     "suricata", "eve", "ecs", "alert", "alerts", "signature", "http", "smtp", "mail", "email", "sip", "ike",
     "ipsec", "voip", "dns", "tls", "flow_id", "community_id", "src_ip", "dest_ip", "app_proto",
@@ -220,7 +221,7 @@ def check_skills() -> None:
             check_pipeline(name, text, tools, names)
             continue
         check_generic_words(name, text)
-    for agent in sorted((ROOT / "clients/opencode/.opencode/agents").glob("*.md")):
+    for agent in sorted((ROOT / "ansible/roles/opencode/files").glob("*.md")):
         check_generic_words(rel(agent), agent.read_text(encoding="utf-8"))
     for path in sorted(p for folder in folders for p in folder.rglob("*.md")):
         for token in set(re.findall(r"`([a-z_]+)`", path.read_text(encoding="utf-8"))):
@@ -248,49 +249,72 @@ def check_pipeline(name: str, text: str, tools: set[str], skills: set[str]) -> N
         errors.append(f"{name}: 要載入的 Skill `{token}` 不存在")
 
 
-def check_client_templates() -> None:
-    models = {}
-    for path in sorted((ROOT / "clients/opencode").glob("opencode.*.json")):
-        config = json.loads(path.read_text(encoding="utf-8"))
-        provider, _, model = config.get("model", "").partition("/")
-        entry = config.get("provider", {}).get(provider, {}).get("models", {}).get(model, {})
-        models[rel(path)] = (model, entry.get("limit", {}).get("context", 0))
-    hermes = read("clients/hermes/config.http.yaml")
-    model = re.search(r"^  default: (\S+)$", hermes, re.M)
-    context = re.search(r"^  context_length: (\d+)$", hermes, re.M)
-    models["clients/hermes/config.http.yaml"] = (model and model.group(1), int(context.group(1)) if context else 0)
+def check_model_defaults() -> None:
+    variables = read("ansible/group_vars/all/main.yml")
     vllm = read("clients/vllm/README.md")
-    model = re.search(r"--served-model-name[ =](\S+)", vllm)
-    context = re.search(r"--max-model-len[ =](\d+)", vllm)
-    models["clients/vllm/README.md"] = (model and model.group(1), int(context.group(1)) if context else 0)
-    if len({m for m, _ in models.values()}) != 1:
-        errors.append(f"client 範本的模型名稱不一致：{ {p: m for p, (m, _) in models.items()} }")
-    for path, (_, length) in models.items():
-        if length < MIN_CONTEXT:
-            errors.append(f"{path}: context 是 {length}，至少要 {MIN_CONTEXT}")
+    found = {
+        "ansible/group_vars/all/main.yml": (re.search(r"^vllm_model: (\S+)$", variables, re.M), re.search(r"^vllm_context_length: (\d+)$", variables, re.M)),
+        "clients/vllm/README.md": (re.search(r"--served-model-name[ =](\S+)", vllm), re.search(r"--max-model-len[ =](\d+)", vllm)),
+    }
+    if len({m and m.group(1) for m, _ in found.values()}) != 1:
+        errors.append(f"模型名稱不一致：{ {p: m and m.group(1) for p, (m, _) in found.items()} }")
+    for path, (_, length) in found.items():
+        if not length or int(length.group(1)) < MIN_CONTEXT:
+            errors.append(f"{path}: context 至少要 {MIN_CONTEXT}")
 
 
-def check_compose() -> None:
-    text = read("es-mcp/docker/compose.yaml")
-    service = re.search(r"^  es-mcp:\n(.*?)(?=^  \S|\Z)", text, re.M | re.S).group(1)
-    ports = re.search(r"^    ports:\n((?:^      .*\n)+)", service, re.M)
-    published = re.findall(r'- "?([^"\n]+)', ports.group(1)) if ports else []
-    if not published or any(not p.startswith("127.0.0.1:") for p in published):
-        errors.append(f"es-mcp/docker/compose.yaml: es-mcp 只能綁 127.0.0.1，目前是 {published}")
-    if "docker.sock" in text:
-        errors.append("es-mcp/docker/compose.yaml: 不得掛載 docker.sock")
+def check_ansible() -> None:
+    defined: set[str] = set()
+    for name in ("main.yml", "secrets.example.yml"):
+        path = f"ansible/group_vars/all/{name}"
+        lines = read(path).splitlines()
+        for n, line in enumerate(lines):
+            if m := re.match(r"([a-z0-9_]+):", line):
+                defined.add(m.group(1))
+                if n == 0 or not re.match(r"# .*[\u4e00-\u9fff]", lines[n - 1]):
+                    errors.append(f"{path}:{n + 1}: 變數 `{m.group(1)}` 的上一行要有一行中文說明")
+    used = "\n".join(p.read_text(encoding="utf-8") for p in FILES if rel(p).startswith("ansible/") and not rel(p).startswith(("ansible/group_vars/", "ansible/tests/")))
+    for name in sorted(defined):
+        dynamic = name.endswith("_image") and name.removesuffix("_image") in ("es_mcp", "webui", "hermes", "opencode")
+        if not dynamic and not re.search(rf"\b{name}\b", used):
+            errors.append(f"ansible/group_vars/all: 變數 `{name}` 沒有任何 role 使用")
+    documented = [p for p in MARKDOWN if rel(p) == "docs/setup.md" or rel(p).startswith("clients/")]
+    for path in documented:
+        for name in set(re.findall(r"`((?:es|k8s|webui|hermes|opencode|vllm|docker)_[a-z0-9_]+)(?:: [^`]*)?`", path.read_text(encoding="utf-8"))):
+            if name not in defined:
+                errors.append(f"{rel(path)}: 變數 `{name}` 不在 ansible/group_vars/all")
+    if "ansible/group_vars/all/secrets.yml" not in read(".gitignore").splitlines():
+        errors.append(".gitignore: 缺少 ansible/group_vars/all/secrets.yml")
+    for path in FILES:
+        if not rel(path).startswith("ansible/") or rel(path).startswith("ansible/tests/"):
+            continue
+        text = path.read_text(encoding="utf-8")
+        if "docker.sock" in text:
+            errors.append(f"{rel(path)}: 不得掛載 docker.sock")
+        for module in set(re.findall(r"\b(?:community\.[a-z_]+|kubernetes\.core|ansible\.posix)", text)):
+            errors.append(f"{rel(path)}: 只能用 ansible.builtin 模組，出現 `{module}`")
+    service = read("ansible/roles/es_mcp/templates/compose-service.yaml.j2")
+    if not re.search(r'^    ports:\n      - "127\.0\.0\.1:[^\n]*\n    \S', service, re.M):
+        errors.append("ansible/roles/es_mcp/templates/compose-service.yaml.j2: es-mcp 只能綁 127.0.0.1")
+
+
+def check_no_shell_functions() -> None:
+    for path in MARKDOWN:
+        for block in re.findall(r"^\s*```(?:bash|sh|shell)\n(.*?)^\s*```", path.read_text(encoding="utf-8"), re.M | re.S):
+            for found in re.findall(r"^\s*(?:function\s+[\w-]+|[\w-]+\s*\(\)\s*[{(])", block, re.M):
+                errors.append(f"{rel(path)}: 程式碼區塊不得定義 shell 函式 `{found.strip()}`")
 
 
 def script_flags(path: str) -> set[str]:
-    return set(re.findall(r"^\s+(--[a-z-]+)\)", read(path), re.M))
+    return set(re.findall(r"^\s+(--[a-z0-9-]+)\)", read(path), re.M))
 
 
 def check_setup() -> None:
     name = "docs/setup.md"
     text = read(name)
-    steps = re.split(r"^### ", text, flags=re.M)[1:]
+    steps = [s for s in re.split(r"^### ", text, flags=re.M)[1:] if re.match(r"\d", s)]
     if not steps:
-        errors.append(f"{name}: 沒有任何步驟（### 標題）")
+        errors.append(f"{name}: 沒有任何步驟（### 數字標題）")
     for step in steps:
         title = step.splitlines()[0]
         body = re.split(r"^## ", step, flags=re.M)[0]
@@ -300,18 +324,18 @@ def check_setup() -> None:
     flags = script_flags("scripts/verify-offline.sh")
     for block in [*fenced_blocks(text), *re.findall(r"`([^`\n]+)`", outside_fences(text))]:
         joined = re.sub(r"\\\n\s*", " ", block)
-        for path in re.findall(r"(?:\$REPO/|(?<![\w./$-]))((?:es-mcp|clients|skills|examples|scripts|docs)/[\w./-]+)", joined):
-            if not (ROOT / path).exists():
+        for path in re.findall(r"~/elastic-stack-mcp/([\w./-]+)", joined):
+            if not (ROOT / path.rstrip("/")).exists():
                 errors.append(f"{name}: 路徑 `{path}` 不存在")
         for line in joined.splitlines():
-            if "verify-offline.sh" in line or re.match(r"\s*verify ", line):
-                for flag in set(re.findall(r"(?<!\S)(--[a-z-]+)", line)) - flags:
+            if "verify-offline.sh" in line:
+                for flag in set(re.findall(r"(?<!\S)(--[a-z0-9-]+)", line)) - flags:
                     errors.append(f"{name}: verify-offline.sh 沒有參數 {flag}")
 
 
 def check_no_insecure_tls() -> None:
-    whole = [p for p in FILES if rel(p).startswith(("es-mcp/k8s/", "clients/")) or p.suffix == ".sh"]
-    whole += [ROOT / "es-mcp/kustomization.yaml", ROOT / "es-mcp/Dockerfile"]
+    whole = [p for p in FILES if rel(p).startswith(("ansible/", "clients/")) or p.suffix == ".sh"]
+    whole += [ROOT / "es-mcp/Dockerfile"]
     whole = [p for p in whole if not rel(p).startswith(("es-mcp/e2e/", "es-mcp/tests/"))]
     for path in sorted(set(whole)):
         text = path.read_text(encoding="utf-8")
@@ -344,7 +368,7 @@ def check_no_insecure_tls() -> None:
 
 
 for check in (check_dependencies_documented, check_env_documented, check_versions, check_removed_paths,
-              check_markdown_paths, check_src_is_generic, check_skills, check_client_templates, check_compose, check_setup, check_no_insecure_tls):
+              check_markdown_paths, check_src_is_generic, check_skills, check_model_defaults, check_ansible, check_no_shell_functions, check_setup, check_no_insecure_tls):
     check()
 if errors:
     print("scripts/check.py 發現問題：", *errors, sep="\n  - ", file=sys.stderr)

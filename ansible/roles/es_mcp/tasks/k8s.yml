@@ -1,0 +1,89 @@
+- name: 準備檔案
+  ansible.builtin.import_tasks: files.yml
+
+- name: 以 es-mcp 檢查 datasets.yaml（一次性 Pod）
+  vars:
+    es_mcp_check_phase: "{{ (es_mcp_check_pod.stdout | from_json).status.phase }}"
+  block:
+    - name: 移除前一次的檢查 Pod
+      ansible.builtin.command:
+        argv: "{{ kubectl + ['delete', 'pod', 'es-mcp-check', '--ignore-not-found', '--wait=true'] }}"
+      register: es_mcp_check_delete
+      changed_when: es_mcp_check_delete.stdout is search('deleted')
+
+    - name: 建立檢查 Pod
+      ansible.builtin.command:
+        argv: "{{ kubectl + ['apply', '-f', '-'] }}"
+        stdin: "{{ lookup('ansible.builtin.template', 'check-pod.yaml.j2') }}"
+      changed_when: false
+
+    - name: 等待檢查完成
+      ansible.builtin.command:
+        argv: "{{ kubectl + ['get', 'pod', 'es-mcp-check', '-o', 'json'] }}"
+      register: es_mcp_check_pod
+      changed_when: false
+      until: (es_mcp_check_pod.stdout | from_json).status.phase in ['Succeeded', 'Failed']
+      retries: 60
+      delay: 2
+      failed_when: false
+
+    - name: 讀取檢查結果
+      ansible.builtin.command:
+        argv: "{{ kubectl + ['logs', 'es-mcp-check'] }}"
+      register: es_mcp_config_check
+      changed_when: false
+      failed_when: false
+
+    - name: 移除檢查 Pod（Pending 時保留，供排查）
+      ansible.builtin.command:
+        argv: "{{ kubectl + ['delete', 'pod,configmap', '-l', 'app.kubernetes.io/name=es-mcp-check', '--wait=false'] }}"
+      changed_when: false
+      when: es_mcp_check_phase != 'Pending'
+
+    - name: 設定有錯時停止
+      ansible.builtin.assert:
+        that: es_mcp_check_phase == 'Succeeded'
+        fail_msg: |-
+          {{ datasets_file }} 的檢查沒有通過（Pod 狀態 {{ es_mcp_check_phase }}）。
+          Pending 表示映像拉不下來或排不進節點：kubectl -n {{ k8s_namespace }} describe pod es-mcp-check
+          {{ es_mcp_config_check.stdout }}{{ es_mcp_config_check.stderr }}
+        quiet: true
+
+- name: 套用 es-mcp 的 manifest
+  ansible.builtin.command:
+    argv: "{{ kubectl + ['apply', '-f', '-'] }}"
+    stdin: "{{ lookup('ansible.builtin.template', 'k8s.yaml.j2') }}"
+  register: es_mcp_apply
+  changed_when: es_mcp_apply.stdout is search('created|configured')
+  no_log: "{{ not (k8s_debug | default(false)) }}"
+
+- name: 沒有使用 Ingress 時移除
+  ansible.builtin.command:
+    argv: "{{ kubectl + ['delete', 'ingress', 'es-mcp', '--ignore-not-found'] }}"
+  register: es_mcp_ingress_delete
+  changed_when: es_mcp_ingress_delete.stdout is search('deleted')
+  when: not k8s_ingress_host
+
+- name: 等待 es-mcp 就緒
+  ansible.builtin.command:
+    argv: "{{ kubectl + ['rollout', 'status', 'deployment/es-mcp', '--timeout=180s'] }}"
+  register: es_mcp_rollout
+  changed_when: false
+  failed_when: false
+
+- name: 讀取 es-mcp 的 log
+  ansible.builtin.command:
+    argv: "{{ kubectl + ['logs', '-l', 'app.kubernetes.io/name=es-mcp', '--tail=5'] }}"
+  register: es_mcp_logs
+  changed_when: false
+  failed_when: false
+  when: es_mcp_rollout.rc != 0
+
+- name: 沒有就緒時停止
+  ansible.builtin.assert:
+    that: es_mcp_rollout.rc == 0
+    fail_msg: |-
+      es-mcp 沒有就緒：{{ es_mcp_rollout.stderr }}
+      {{ es_mcp_logs.stdout | default('') }}
+      查看：kubectl -n {{ k8s_namespace }} describe pod -l app.kubernetes.io/name=es-mcp
+    quiet: true

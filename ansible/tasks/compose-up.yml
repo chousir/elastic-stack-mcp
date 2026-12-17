@@ -1,0 +1,24 @@
+- name: 產生 compose.yaml
+  ansible.builtin.template:
+    src: templates/compose.yaml.j2
+    dest: "{{ deploy_dir }}/compose.yaml"
+    mode: "0600"
+  when: compose_roles | length > 0
+
+- name: 啟動服務
+  ansible.builtin.command:
+    cmd: docker compose up -d --remove-orphans
+    chdir: "{{ deploy_dir }}"
+  register: compose_up
+  changed_when: compose_up.stderr is search('(Started|Created|Recreated|Removed)')
+  when: compose_roles | difference(['opencode']) | length > 0
+
+- name: 沒有常駐服務時移除先前的容器
+  ansible.builtin.command:
+    cmd: docker compose down --remove-orphans
+    chdir: "{{ deploy_dir }}"
+  register: compose_down
+  changed_when: compose_down.stderr is search('Removed')
+  when:
+    - compose_roles | difference(['opencode']) | length == 0
+    - (deploy_dir ~ '/compose.yaml') is file

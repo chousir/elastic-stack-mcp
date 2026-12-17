@@ -1,61 +1,87 @@
 #!/usr/bin/env bash
-# 在 airgap 主機驗證交付內容。任一項失敗即以非 0 結束。說明見 download.md。
-#   scripts/verify-offline.sh [--steps 1-5] --packages DIR --datasets FILE --es-url URL --api-key-file FILE \
-#     [--ca FILE] [--image es-mcp:dev] [--mcp-url URL --mcp-token-file FILE [--mcp-ca FILE]] \
-#     [--llm-url URL --llm-model NAME [--llm-key-file FILE]]
-#   --steps 例如 1-2 或 3,4；省略時執行 1-5，有 --mcp-url 加 6，有 --llm-url 加 7。
+# 驗證交付內容與部署結果。任一項失敗即以非 0 結束。playbook 會自動執行；手動用法見 download.md。
+#   scripts/verify-offline.sh [--steps 3,4,6-8] [--packages DIR] [--datasets FILE] \
+#     [--es-url URL (--es-user NAME --es-password-file FILE | --api-key-file FILE) [--ca FILE]] [--image es-mcp:dev] \
+#     [--mcp-url URL] [--mcp-token-file FILE] [--llm-url URL --llm-model NAME [--llm-key-file FILE]] \
+#     [--compose-dir DIR] [--k8s-namespace NAME [--kubeconfig FILE]] [--clients webui,hermes,opencode --skills DIR [--webui-admin FILE]]
+#   省略 --steps 時執行參數足夠的步驟：--packages 1-2、--es-url 3-4、--mcp-url 6、--llm-url 7、--clients 8。第 5 步（stdio）要指定。
 set -euo pipefail
 
-usage() { sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
-packages="" datasets="" es_url="" ca="" key_file="" image="es-mcp:dev" mcp_url="" mcp_token_file="" mcp_ca=""
-llm_url="" llm_model="" llm_key_file="" steps=""
+usage() { sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+packages="" datasets="" es_url="" es_user="" es_password_file="" ca="" key_file="" image="es-mcp:dev" mcp_url="" mcp_token_file=""
+llm_url="" llm_model="" llm_key_file="" compose_dir="" k8s_namespace="" kubeconfig="" clients="" skills="" webui_admin="" steps=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --steps) steps=${2:-} ;;
     --packages) packages=${2:-} ;;
     --datasets) datasets=${2:-} ;;
     --es-url) es_url=${2:-}; es_url=${es_url%/} ;;
+    --es-user) es_user=${2:-} ;;
+    --es-password-file) es_password_file=${2:-} ;;
     --ca) ca=${2:-} ;;
     --api-key-file) key_file=${2:-} ;;
     --image) image=${2:-} ;;
     --mcp-url) mcp_url=${2:-}; mcp_url=${mcp_url%/} ;;
     --mcp-token-file) mcp_token_file=${2:-} ;;
-    --mcp-ca) mcp_ca=${2:-} ;;
     --llm-url) llm_url=${2:-}; llm_url=${llm_url%/}; llm_url=${llm_url%/v1} ;;
     --llm-model) llm_model=${2:-} ;;
     --llm-key-file) llm_key_file=${2:-} ;;
+    --compose-dir) compose_dir=${2:-} ;;
+    --k8s-namespace) k8s_namespace=${2:-} ;;
+    --kubeconfig) kubeconfig=${2:-} ;;
+    --clients) clients=${2:-} ;;
+    --skills) skills=${2:-} ;;
+    --webui-admin) webui_admin=${2:-} ;;
     *) usage ;;
   esac
   shift 2 || usage
 done
 
 if [[ -z $steps ]]; then
-  steps=1-5
+  [[ -z $packages ]] || steps+=,1-2
+  [[ -z $es_url ]] || steps+=,3-4
   [[ -z $mcp_url ]] || steps+=,6
   [[ -z $llm_url ]] || steps+=,7
+  [[ -z $clients ]] || steps+=,8
+  steps=${steps#,}
+  [[ -n $steps ]] || usage
 fi
 declare -A run=()
 IFS=, read -ra parts <<< "$steps"
 for part in "${parts[@]}"; do
-  [[ $part =~ ^([1-7])(-([1-7]))?$ ]] || { echo "--steps 格式錯誤：$steps" >&2; exit 2; }
+  [[ $part =~ ^([1-8])(-([1-8]))?$ ]] || { echo "--steps 格式錯誤：$steps" >&2; exit 2; }
   for ((i = BASH_REMATCH[1]; i <= ${BASH_REMATCH[3]:-${BASH_REMATCH[1]}}; i++)); do run[$i]=1; done
 done
 # 第 7 步使用 es-mcp 回傳的工具 schema
 [[ -z ${run[7]:-} || -n ${run[5]:-}${run[6]:-} ]] || run[5]=1
 
+uses_client() { [[ ,$clients, == *,$1,* ]]; }
 need() { # need <步驟> <參數> <值>
   [[ -z ${run[$1]:-} || -n $3 ]] || { echo "第 $1 步需要 $2" >&2; exit 2; }
 }
 for i in 1 2; do need $i --packages "$packages"; done
-for i in 3 4 5; do need $i --es-url "$es_url"; need $i --api-key-file "$key_file"; done
-for i in 4 5; do need $i --datasets "$datasets"; done
-need 6 --mcp-url "$mcp_url"; need 6 --mcp-token-file "$mcp_token_file"
+[[ -z $key_file || -z $es_user$es_password_file ]] || { echo "--api-key-file 與 --es-user、--es-password-file 只能選一種" >&2; exit 2; }
+[[ -n $es_user && -n $es_password_file || -z $es_user$es_password_file ]] || { echo "--es-user 與 --es-password-file 要一起使用" >&2; exit 2; }
+es_auth=$key_file$es_password_file
+for i in 3 5; do need $i --es-url "$es_url"; need $i "--es-password-file 或 --api-key-file" "$es_auth"; done
+for i in 4 5 8; do need $i --datasets "$datasets"; done
+if [[ -n $k8s_namespace ]]; then
+  need 8 --skills "$skills"
+else
+  need 4 --es-url "$es_url"; need 4 "--es-password-file 或 --api-key-file" "$es_auth"
+  need 6 "--mcp-url 或 --k8s-namespace" "$mcp_url"
+fi
 need 7 --llm-url "$llm_url"; need 7 --llm-model "$llm_model"
+need 8 --clients "$clients"; need 8 --skills "$skills"
+! uses_client webui || need 8 --webui-admin "$webui_admin"
+if uses_client hermes || uses_client opencode; then need 8 --compose-dir "$compose_dir"; fi
 [[ -z $es_url || $es_url == https://* ]] || { echo "--es-url 必須是 https://" >&2; exit 2; }
 [[ -z $packages ]] || packages=$(cd "$packages" && pwd)
-[[ -z $datasets ]] || datasets=$(realpath -e "$datasets")
-[[ -z $key_file ]] || key_file=$(realpath -e "$key_file")
-[[ -z $ca ]] || ca=$(realpath -e "$ca")
+for path in datasets key_file es_password_file ca; do
+  [[ -z ${!path} ]] || printf -v "$path" %s "$(realpath -e "${!path}")"
+done
+kube() { kubectl ${kubeconfig:+--kubeconfig "$kubeconfig"} -n "$k8s_namespace" "$@"; }
+compose() { docker compose --project-directory "$compose_dir" "$@"; }
 
 step=0
 pass() { echo "  ok: $*"; }
@@ -64,9 +90,12 @@ begin() { step=$1; shift; echo "[$step] $*"; }
 want() { [[ -n ${run[$1]:-} ]]; }
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+forward_pid=""
+trap '[[ -z $forward_pid ]] || kill "$forward_pid" 2>/dev/null; rm -rf "$tmp"' EXIT
 umask 077
 [[ -z $key_file ]] || printf 'Authorization: ApiKey %s\n' "$(tr -d '[:space:]' < "$key_file")" > "$tmp/es-auth"
+[[ -z $es_password_file ]] ||
+  printf 'Authorization: Basic %s\n' "$(printf '%s:%s' "$es_user" "$(cat "$es_password_file")" | base64 -w 0)" > "$tmp/es-auth"
 if [[ -n $ca ]]; then es_tls=(--cacert "$ca"); else es_tls=(--insecure); fi
 
 es() { # es <method> <path> [json body] → body in $tmp/out, prints HTTP status
@@ -76,17 +105,32 @@ es() { # es <method> <path> [json body] → body in $tmp/out, prints HTTP status
 }
 
 es_mcp() { # es_mcp <docker run 參數...> -- <es-mcp 參數...>：掛載 datasets.yaml，有 ES 認證時一併帶入
-  local args=(-i --rm -v "$datasets:/etc/es-mcp/datasets.yaml:ro")
+  local args=(-i --rm --user "$(id -u):$(id -g)" -v "$datasets:/etc/es-mcp/datasets.yaml:ro")
   while [[ $1 != -- ]]; do args+=("$1"); shift; done; shift
   [[ -z $ca ]] || args+=(-v "$ca:/run/secrets/ca.crt:ro" -e ES_CA_CERT=/run/secrets/ca.crt)
   [[ -z $key_file ]] || args+=(-v "$key_file:/run/secrets/es-api-key:ro" -e ES_API_KEY_FILE=/run/secrets/es-api-key)
+  [[ -z $es_password_file ]] ||
+    args+=(-v "$es_password_file:/run/secrets/es-password:ro" -e ES_PASSWORD_FILE=/run/secrets/es-password -e ES_USERNAME="$es_user")
   docker_cmd=(docker run "${args[@]}" -e ES_URL="$es_url" "$image" "$@")
 }
 
+deployed_es_mcp() { # 在部署好的 es-mcp 容器內執行子指令
+  if [[ -n $k8s_namespace ]]; then
+    kube exec -i deployment/es-mcp -- /usr/local/bin/es-mcp "$@"
+  else
+    compose exec -T es-mcp /usr/local/bin/es-mcp "$@"
+  fi
+}
+
 if [[ -n $datasets ]]; then
-  es_mcp --network none -- check-datasets --offline
-  "${docker_cmd[@]}" > "$tmp/datasets.json" 2> "$tmp/err" < /dev/null ||
-    { echo "FAIL: $datasets 無效：$(grep -v '^{' "$tmp/err")" >&2; exit 1; }
+  if [[ -n $k8s_namespace ]]; then
+    deployed_es_mcp check-datasets --offline > "$tmp/datasets.json" 2> "$tmp/err" < /dev/null ||
+      { echo "FAIL: 無法在 es-mcp 的 Pod 內執行檢查：$(cat "$tmp/err")" >&2; exit 1; }
+  else
+    es_mcp --network none -- check-datasets --offline
+    "${docker_cmd[@]}" > "$tmp/datasets.json" 2> "$tmp/err" < /dev/null ||
+      { echo "FAIL: $datasets 無效：$(grep -v '^{' "$tmp/err")" >&2; exit 1; }
+  fi
 fi
 
 if want 1; then
@@ -95,13 +139,17 @@ if want 1; then
   pass "$(wc -l < "$packages/SHA256SUMS") 個檔案"
 fi
 
+layers_id() { # 各層內容的雜湊；image id 會因 Docker 的儲存方式（overlay2、containerd）不同
+  local layers; layers=$(docker image inspect -f '{{json .RootFS.Layers}}' "$1" 2>/dev/null) && sha256sum <<< "$layers" | cut -d' ' -f1
+}
+
 if want 2; then
   begin 2 "映像已載入（MANIFEST）"
   grep -q $'^image\t' "$packages/MANIFEST" || fail "MANIFEST 沒有映像紀錄"
   while IFS=$'\t' read -r _ file tag id _; do
-    actual=$(docker image inspect -f '{{.Id}}' "$tag" 2>/dev/null) ||
+    actual=$(layers_id "$tag") ||
       fail "$tag 未載入：docker load < $packages/$file"
-    [[ $actual == "$id" ]] || fail "$tag 的 image id 是 $actual，MANIFEST 記錄 $id：重新 docker load < $packages/$file"
+    [[ $actual == "$id" ]] || fail "$tag 的內容與 MANIFEST 記錄的不同：重新 docker load < $packages/$file"
     pass "$tag"
   done < <(grep $'^image\t' "$packages/MANIFEST")
 fi
@@ -109,10 +157,8 @@ fi
 if want 3; then
   begin 3 "ES 認證$([[ -n $ca ]] && echo 與憑證驗證 || echo "（未驗證 ES 憑證）")"
   status=$(es GET /_security/_authenticate) || fail "連不上 $es_url（curl 錯誤見上）：確認位址、DNS、防火牆${ca:+與 --ca}"
-  [[ $status == 200 ]] || fail "_authenticate 回 HTTP $status：$(head -c 300 "$tmp/out")"
-  python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(d.get("authentication_type")!="api_key")' "$tmp/out" ||
-    fail "認證方式不是 API key"
-  pass "API key 認證成功"
+  [[ $status == 200 ]] || fail "_authenticate 回 HTTP $status（401：帳號、密碼或 API key 錯誤）：$(head -c 300 "$tmp/out")"
+  if [[ -n $es_user ]]; then pass "以帳號 $es_user 認證成功"; else pass "API key 認證成功"; fi
   if [[ -n $ca ]]; then
     rc=0; curl -sS -o /dev/null "$es_url/" 2>"$tmp/err" || rc=$?
     [[ $rc -ne 0 ]] || fail "不帶 --cacert 也連得上：系統信任了這張 CA，或 ES 用的是公開 CA，無法證明 es-mcp 有驗證憑證"
@@ -125,38 +171,15 @@ fi
 
 if want 4; then
   begin 4 "權限與資料集（$datasets）"
-  body=$(python3 -I - "$tmp/datasets.json" <<'PY'
-import json, sys
-allowed = [d["index"] for d in json.load(open(sys.argv[1]))["datasets"].values()]
-others = [o for o in (".kibana*", ".security*", ".async-search*", "logs-*", "metrics-*", "*") if o not in allowed]
-print(json.dumps({
-    "cluster": ["monitor", "manage", "manage_security", "manage_api_key", "manage_own_api_key", "all"],
-    "index": [
-        {"names": allowed, "privileges": ["read", "view_index_metadata"]},
-        {"names": allowed, "privileges": ["write", "index", "create", "create_doc", "delete", "manage", "create_index", "delete_index"]},
-        {"names": others, "privileges": ["read"]}]}))
-PY
-)
-  status=$(es POST /_security/user/_has_privileges "$body") || fail "連線失敗"
-  [[ $status == 200 ]] || fail "_has_privileges 回 HTTP $status：$(head -c 300 "$tmp/out")"
-  python3 -I - "$tmp/out" "$tmp/datasets.json" <<'PY' || fail "權限不符（見上）：依 docs/setup.md 重建 API key（建立時要帶 role_descriptors，索引與 datasets.yaml 相同）"
-import json, sys
-d = json.load(open(sys.argv[1]))
-allowed = {x["index"] for x in json.load(open(sys.argv[2]))["datasets"].values()}
-bad = [f"cluster:{p}" for p, ok in d["cluster"].items() if ok]
-for index, privs in d["index"].items():
-    for priv, ok in privs.items():
-        should = priv in ("read", "view_index_metadata") and index in allowed
-        if ok != should:
-            bad.append(f"{index}:{priv}={'有' if ok else '沒有'}")
-for b in bad:
-    print("  ", b, file=sys.stderr)
-sys.exit(1 if bad else 0)
-PY
-  pass "datasets.yaml 的索引只有 read、view_index_metadata；其他索引無 read；無 cluster 權限"
-  es_mcp --network host -- check-datasets
-  "${docker_cmd[@]}" 2> "$tmp/err" < /dev/null ||
-    fail "資料集與 ES 不符（見上）：依 docs/real-env-adaptation.md 修正 datasets.yaml。$(grep -v '^{' "$tmp/err" || true)"
+  rc=0
+  if [[ -n $k8s_namespace$compose_dir ]]; then
+    deployed_es_mcp check-datasets 2> "$tmp/err" < /dev/null || rc=$?
+  else
+    es_mcp --network host -- check-datasets
+    "${docker_cmd[@]}" 2> "$tmp/err" < /dev/null || rc=$?
+  fi
+  [[ $rc -eq 0 ]] ||
+    fail "權限或資料集不符（見上）：role 依 docs/setup.md 第 2 步修改，資料集依 docs/real-env-adaptation.md 修正。$(grep -v '^{' "$tmp/err" || true)"
 fi
 
 mcp_check() { # mcp_check <reply file>：工具清單與 datasets.yaml 相符；get_field_catalog 有欄位
@@ -222,29 +245,60 @@ PY
 fi
 
 if want 6; then
-  begin 6 "HTTP：$mcp_url"
+  if [[ -n $k8s_namespace ]]; then
+    kube port-forward --address 127.0.0.1 deployment/es-mcp :8080 > "$tmp/forward" 2>&1 &
+    forward_pid=$!
+    for _ in $(seq 50); do grep -q 'Forwarding from' "$tmp/forward" && break; sleep 0.2; done
+    port=$(sed -n 's/^Forwarding from 127.0.0.1:\([0-9]*\).*/\1/p' "$tmp/forward")
+    [[ -n $port ]] || { step=6; fail "kubectl port-forward 失敗：$(cat "$tmp/forward")"; }
+    mcp_url="http://127.0.0.1:$port"
+  fi
+  begin 6 "HTTP：$mcp_url${mcp_token_file:+（Bearer token）}"
   base=${mcp_url%/mcp}
-  tls=(); [[ -z $mcp_ca ]] || tls=(--cacert "$mcp_ca")
-  [[ $(curl -sS "${tls[@]}" "$base/healthz") == ok ]] || fail "$base/healthz 不是 ok"
-  printf 'Authorization: Bearer %s\n' "$(tr -d '[:space:]' < "$mcp_token_file")" > "$tmp/mcp-auth"
-  status=$(curl -sS "${tls[@]}" -o "$tmp/http.out" -w '%{http_code}' -H "@$tmp/mcp-auth" \
-    -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
-    --data-binary '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' "$base/mcp") || fail "連線失敗"
+  health=$(curl -sS --retry 15 --retry-delay 1 --retry-all-errors "$base/healthz") || fail "連不上 $base"
+  [[ $health == ok ]] || fail "$base/healthz 不是 ok"
+  list_tools() { # list_tools [curl 參數...] → HTTP status
+    curl -sS -o "$tmp/http.out" -w '%{http_code}' "$@" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+      --data-binary '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' "$base/mcp"
+  }
+  mcp_auth=()
+  if [[ -n $mcp_token_file ]]; then
+    status=$(list_tools) || fail "連線失敗"
+    [[ $status == 401 ]] || fail "沒有 token 的請求回 HTTP $status，應為 401：es-mcp 沒有啟用 client 認證"
+    printf 'Authorization: Bearer %s\n' "$(tr -d '[:space:]' < "$mcp_token_file")" > "$tmp/mcp-auth"
+    mcp_auth=(-H "@$tmp/mcp-auth")
+  fi
+  status=$(list_tools "${mcp_auth[@]}") || fail "連線失敗"
   [[ $status == 200 ]] || fail "tools/list 回 HTTP $status（401：token 錯誤；403：Host 不在 ES_MCP_ALLOWED_HOSTS）"
   mcp_check "$tmp/http.out" || fail "HTTP tools/list 回應不符"
-  pass "/healthz 與 Bearer tools/list"
+  pass "/healthz 與 tools/list$([[ -n $mcp_token_file ]] && echo '，沒有 token 時回 401' || echo '（沒有 client 認證）')"
 fi
 
 if want 7; then
   begin 7 "模型：$llm_model（$llm_url）"
-  llm_auth=()
-  if [[ -n $llm_key_file ]]; then
-    printf 'Authorization: Bearer %s\n' "$(tr -d '[:space:]' < "$llm_key_file")" > "$tmp/llm-auth"
-    llm_auth=(-H "@$tmp/llm-auth")
+  llm_from=()
+  if uses_client webui && [[ -n $k8s_namespace ]]; then
+    llm_from=(kube exec -i deployment/open-webui --)
+  elif uses_client webui && [[ -n $compose_dir ]]; then
+    llm_from=(compose exec -T open-webui)
   fi
-  status=$(curl -sS --max-time 30 "${llm_auth[@]}" -o "$tmp/models" -w '%{http_code}' "$llm_url/v1/models") ||
-    fail "連不上 $llm_url（curl 錯誤見上）"
-  [[ $status == 200 ]] || fail "/v1/models 回 HTTP $status（401：需要 --llm-key-file）：$(head -c 300 "$tmp/models")"
+  llm() { # llm <秒數> <path> <輸出檔> [body 檔]：有部署 Open WebUI 時從它的容器連線。參數從 stdin 傳入，key 不出現在命令列
+    python3 -I - "$llm_url$2" "$llm_key_file" "${4:-}" > "$tmp/llm.curl" <<'PY'
+import json, pathlib, sys
+url, key, body = sys.argv[1:]
+print("url =", json.dumps(url))
+if key:
+    print("header =", json.dumps("Authorization: Bearer " + pathlib.Path(key).read_text().strip()))
+if body:
+    print('header = "Content-Type: application/json"')
+    print("data-binary =", json.dumps(pathlib.Path(body).read_text().strip()))
+PY
+    "${llm_from[@]}" curl -sS --max-time "$1" -w '\n%{http_code}' -K - < "$tmp/llm.curl" > "$tmp/llm.out" || return
+    status=$(tail -n 1 "$tmp/llm.out")
+    sed '$d' "$tmp/llm.out" > "$3"
+  }
+  llm 30 /v1/models "$tmp/models" || fail "連不上 $llm_url（curl 錯誤見上）${llm_from:+，從 Open WebUI 的容器內連線}"
+  [[ $status == 200 ]] || fail "/v1/models 回 HTTP $status（401：需要 vLLM 的 API key）：$(head -c 300 "$tmp/models")"
   python3 -I - "$tmp/models" "$llm_model" <<'PY' || fail "模型清單不符（見上）"
 import json, sys
 models = {m["id"]: m for m in json.load(open(sys.argv[1], encoding="utf-8"))["data"]}
@@ -272,9 +326,7 @@ print(json.dumps({
         "name": t["name"], "description": t.get("description", ""), "parameters": t["inputSchema"]}} for t in tools],
 }))
 PY
-  status=$(curl -sS --max-time 300 "${llm_auth[@]}" -o "$tmp/chat.out" -w '%{http_code}' \
-    -H 'Content-Type: application/json' --data-binary "@$tmp/chat.json" "$llm_url/v1/chat/completions") ||
-    fail "/v1/chat/completions 連線失敗或超過 300 秒"
+  llm 300 /v1/chat/completions "$tmp/chat.out" "$tmp/chat.json" || fail "/v1/chat/completions 連線失敗或超過 300 秒"
   [[ $status == 200 ]] ||
     fail "/v1/chat/completions 回 HTTP $status（訊息提到 tool choice 時，vLLM 缺少 --enable-auto-tool-choice 或 --tool-call-parser）：$(head -c 500 "$tmp/chat.out")"
   python3 -I - "$tmp/chat.out" "$tmp/chat.json" <<'PY' || fail "工具呼叫不符（見上）"
@@ -307,7 +359,54 @@ PY
   pass "模型以 tool_calls 呼叫 get_field_catalog，參數符合 schema"
 fi
 
-if [[ -z $ca && -n ${run[3]:-}${run[4]:-}${run[5]:-} ]]; then
+if want 8; then
+  begin 8 "client：$clients"
+  mapfile -t skill_names < <(cd "$skills" && for f in */SKILL.md; do echo "${f%/SKILL.md}"; done)
+  expected=$(python3 -I -c 'import json,sys; print(",".join(json.load(open(sys.argv[1]))["tools"]))' "$tmp/datasets.json")
+  has_all() { # has_all <client> <輸出檔> <逗號分隔的名稱>
+    local name missing=() names
+    IFS=, read -ra names <<< "$3"
+    for name in "${names[@]}"; do grep -qF -- "$name" "$2" || missing+=("$name"); done
+    [[ ${#missing[@]} -eq 0 ]] || fail "$1 缺少：${missing[*]}。輸出：$(tail -n 20 "$2")"
+  }
+  skill_list=$(IFS=,; echo "${skill_names[*]}")
+  if uses_client opencode; then
+    compose run --rm -T opencode mcp list < /dev/null > "$tmp/client" 2>&1 || fail "opencode 無法執行：$(tail -n 20 "$tmp/client")"
+    grep -q connected "$tmp/client" || fail "opencode 連不上 es-mcp：$(tail -n 20 "$tmp/client")"
+    compose run --rm -T opencode debug skill < /dev/null > "$tmp/client" 2>&1 || fail "opencode 無法列出 Skill：$(tail -n 20 "$tmp/client")"
+    has_all opencode "$tmp/client" "$skill_list"
+    pass "opencode：es-mcp 已連線，${#skill_names[@]} 個 Skill"
+  fi
+  if uses_client hermes; then
+    for _ in $(seq 60); do
+      rc=0; compose exec -T hermes hermes mcp test es < /dev/null > "$tmp/client" 2>&1 || rc=$?
+      [[ $rc -ne 0 ]] || ! grep -qF list_datasets "$tmp/client" || break
+      sleep 2
+    done
+    [[ $rc -eq 0 ]] || fail "Hermes 連不上 es-mcp：$(tail -n 20 "$tmp/client")"
+    has_all "Hermes 的 es-mcp 工具" "$tmp/client" "$expected"
+    compose exec -T -e COLUMNS=250 hermes hermes skills list < /dev/null > "$tmp/client" 2>&1 || fail "Hermes 無法列出 Skill：$(tail -n 20 "$tmp/client")"
+    has_all "Hermes 的 Skill" "$tmp/client" "$skill_list"
+    pass "Hermes：$(tr , '\n' <<< "$expected" | wc -l) 個工具，${#skill_names[@]} 個 Skill"
+  fi
+  if uses_client webui; then
+    if [[ -n $k8s_namespace ]]; then
+      webui_exec=(kubectl ${kubeconfig:+--kubeconfig "$kubeconfig"} -n "$k8s_namespace" exec -i deployment/open-webui --)
+    else
+      webui_exec=(docker compose --project-directory "$compose_dir" exec -T open-webui)
+    fi
+    rc=0
+    python3 -I "$(dirname "$0")/../ansible/roles/webui/files/webui.py" check --admin "$webui_admin" --skills "$skills" --tools "$expected" \
+      -- "${webui_exec[@]}" > "$tmp/client" 2>&1 || rc=$?
+    case $rc in
+      0) pass "$(cat "$tmp/client")" ;;
+      3) echo "  略過: $(cat "$tmp/client")。把網頁上的新密碼填入 secrets.yml 後重跑，才能檢查 Open WebUI" ;;
+      *) fail "$(cat "$tmp/client")" ;;
+    esac
+  fi
+fi
+
+if [[ -z $ca && -n $es_url && -n ${run[3]:-}${run[4]:-}${run[5]:-} ]]; then
   echo "通過（未驗證 ES 憑證）：第 $(printf '%s\n' "${!run[@]}" | sort | paste -sd,) 步"
 else
   echo "通過：第 $(printf '%s\n' "${!run[@]}" | sort | paste -sd,) 步"

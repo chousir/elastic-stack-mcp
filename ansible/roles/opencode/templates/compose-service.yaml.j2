@@ -1,0 +1,16 @@
+  opencode:
+    profiles: [cli] # 不常駐：docker compose run --rm opencode
+    image: {{ opencode_image | to_json }}
+    user: "{{ run_uid }}:{{ run_gid }}"
+    working_dir: /work
+    stdin_open: true
+    tty: true
+    extra_hosts: {{ docker_extra_hosts | to_json }}
+    environment:
+      HOME: /home/opencode
+    env_file:
+      - { path: ./opencode/opencode.env, format: raw }
+    volumes:
+      - { type: bind, source: ./opencode/work, target: /work, bind: { create_host_path: false } }
+      - { type: bind, source: ./opencode/home, target: /home/opencode, bind: { create_host_path: false } }
+      - { type: bind, source: {{ skills_dir | to_json }}, target: /work/.opencode/skills, read_only: true, bind: { create_host_path: false } }

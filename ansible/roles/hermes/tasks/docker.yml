@@ -1,0 +1,37 @@
+- name: 建立 Hermes 的資料目錄
+  ansible.builtin.file:
+    path: "{{ deploy_dir }}/hermes/data"
+    state: directory
+    owner: "{{ run_uid }}"
+    group: "{{ run_gid }}"
+    mode: "0700"
+
+- name: 寫入 Hermes 的環境變數
+  ansible.builtin.template:
+    src: hermes.env.j2
+    dest: "{{ deploy_dir }}/hermes/hermes.env"
+    mode: "0600"
+
+- name: 產生 Hermes 設定
+  ansible.builtin.set_fact:
+    hermes_config: "{{ lookup('ansible.builtin.template', 'config.yaml.j2') }}"
+
+- name: 讀取上次套用的設定
+  ansible.builtin.slurp:
+    src: "{{ deploy_dir }}/hermes/config.applied.yaml"
+  register: hermes_applied
+  failed_when: false
+
+# Hermes 會改寫 config.yaml，所以和上次套用的內容比較，不和現在的檔案比較
+- name: 設定有變更時更新 config.yaml（原檔備份在同目錄）
+  ansible.builtin.copy:
+    content: "{{ hermes_config }}"
+    dest: "{{ deploy_dir }}/hermes/{{ item.path }}"
+    owner: "{{ run_uid }}"
+    group: "{{ run_gid }}"
+    mode: "0600"
+    backup: "{{ item.backup }}"
+  loop:
+    - { path: data/config.yaml, backup: true }
+    - { path: config.applied.yaml, backup: false }
+  when: (hermes_applied.content | default('') | b64decode) != hermes_config

@@ -1,0 +1,156 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: es-mcp-config
+  namespace: {{ k8s_namespace }}
+data:
+  datasets.yaml: {{ lookup('ansible.builtin.file', datasets_file) | to_json }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: es-mcp
+  namespace: {{ k8s_namespace }}
+type: Opaque
+data:
+{% for name, value in es_mcp_files.items() %}
+  {{ name }}: {{ value | b64encode | to_json }}
+{% endfor %}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: es-mcp
+  namespace: {{ k8s_namespace }}
+  labels: { app.kubernetes.io/name: es-mcp }
+spec:
+  replicas: {{ k8s_es_mcp_replicas }}
+  selector:
+    matchLabels: { app.kubernetes.io/name: es-mcp }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: es-mcp }
+      annotations: { elastic-mcp/config: "{{ es_mcp_config_id }}" }
+    spec:
+      automountServiceAccountToken: false
+{% if k8s_image_pull_secret %}
+      imagePullSecrets: [{ name: {{ k8s_image_pull_secret }} }]
+{% endif %}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: es-mcp
+          image: {{ k8s_es_mcp_image | to_json }}
+          ports:
+            - { name: http, containerPort: 8080 }
+          env:
+            - { name: ES_URL, value: {{ es_url | to_json }} }
+{% if es_password %}
+            - { name: ES_USERNAME, value: {{ es_username | to_json }} }
+            - { name: ES_PASSWORD_FILE, value: /run/secrets/es-mcp/es-password }
+{% else %}
+            - { name: ES_API_KEY_FILE, value: /run/secrets/es-mcp/es-api-key }
+{% endif %}
+{% if es_ca_file %}
+            - { name: ES_CA_CERT, value: /run/secrets/es-mcp/ca.crt }
+{% endif %}
+{% if es_mcp_auth_token %}
+            - { name: ES_MCP_CLIENT_TOKENS_FILE, value: /run/secrets/es-mcp/tokens }
+{% endif %}
+            - name: ES_MCP_ALLOWED_HOSTS
+              value: {{ (['localhost', '127.0.0.1', 'es-mcp', 'es-mcp.' ~ k8s_namespace, 'es-mcp.' ~ k8s_namespace ~ '.svc', 'es-mcp.' ~ k8s_namespace ~ '.svc.cluster.local']
+                + ([k8s_ingress_host] if k8s_ingress_host else [])
+                + ([k8s_es_mcp_url | urlsplit('hostname')] if k8s_es_mcp_url else [])) | unique | join(',') | to_json }}
+          volumeMounts:
+            - { name: config, mountPath: /etc/es-mcp, readOnly: true }
+            - { name: secrets, mountPath: /run/secrets/es-mcp, readOnly: true }
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 20
+          resources:
+            requests: { cpu: 250m, memory: 128Mi }
+            limits: { cpu: "1", memory: 256Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+      volumes:
+        - name: config
+          configMap: { name: es-mcp-config }
+        - name: secrets
+          secret: { secretName: es-mcp, defaultMode: 0440 }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: es-mcp
+  namespace: {{ k8s_namespace }}
+spec:
+  type: {{ k8s_es_mcp_service_type }}
+{% if k8s_es_mcp_service_type != 'ClusterIP' %}
+  externalTrafficPolicy: Local # 保留來源 IP，NetworkPolicy 的網段才有效
+{% endif %}
+  selector: { app.kubernetes.io/name: es-mcp }
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+{% if k8s_es_mcp_service_type == 'NodePort' %}
+      nodePort: {{ k8s_es_mcp_node_port }}
+{% endif %}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: es-mcp
+  namespace: {{ k8s_namespace }}
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: es-mcp }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: { app.kubernetes.io/name: open-webui }
+{% for cidr in k8s_es_mcp_allowed_cidrs %}
+        - ipBlock: { cidr: {{ cidr | to_json }} }
+{% endfor %}
+{% if k8s_ingress_host %}
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: {{ k8s_ingress_namespace }} }
+{% endif %}
+      ports:
+        - { port: 8080, protocol: TCP }
+{% if k8s_ingress_host %}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: es-mcp
+  namespace: {{ k8s_namespace }}
+  annotations: {{ k8s_ingress_annotations | to_json }}
+spec:
+{% if k8s_ingress_class %}
+  ingressClassName: {{ k8s_ingress_class }}
+{% endif %}
+{% if k8s_ingress_tls_secret %}
+  tls:
+    - hosts: [{{ k8s_ingress_host | to_json }}]
+      secretName: {{ k8s_ingress_tls_secret }}
+{% endif %}
+  rules:
+    - host: {{ k8s_ingress_host | to_json }}
+      http:
+        paths:
+          - path: /mcp
+            pathType: Exact
+            backend:
+              service: { name: es-mcp, port: { name: http } }
+{% endif %}

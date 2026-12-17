@@ -1,0 +1,13 @@
+- name: 建立 Open WebUI 的設定目錄
+  ansible.builtin.file:
+    path: "{{ deploy_dir }}/webui"
+    state: directory
+    mode: "0700"
+
+- name: 寫入 Open WebUI 的環境變數
+  ansible.builtin.template:
+    src: webui.env.j2
+    dest: "{{ deploy_dir }}/webui/webui.env"
+    mode: "0600"
+  vars:
+    webui_es_mcp_url: http://es-mcp:8080/mcp

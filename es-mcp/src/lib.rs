@@ -33,14 +33,14 @@ use crate::{
     mcp::{AppState, EsMcp},
 };
 
-/// Builds the HTTP app: `/mcp` (bearer-protected), `/healthz` (open, for probes)
+/// Builds the HTTP app: `/mcp` (bearer-protected when `tokens` is set), `/healthz` (open, for probes)
 /// and, when a Prometheus recorder is installed, `/metrics`.
 ///
 /// The MCP transport runs stateless with plain JSON responses, so any replica
 /// can answer any request and no session affinity is needed behind a Service.
 pub fn build_router(
     state: Arc<AppState>,
-    tokens: Arc<TokenStore>,
+    tokens: Option<Arc<TokenStore>>,
     allowed_hosts: Vec<String>,
     shutdown: CancellationToken,
     metrics: Option<PrometheusHandle>,
@@ -58,9 +58,10 @@ pub fn build_router(
         config,
     );
 
-    let mcp = Router::new()
-        .route_service("/mcp", service)
-        .route_layer(middleware::from_fn_with_state(tokens, auth::require_bearer));
+    let mut mcp = Router::new().route_service("/mcp", service);
+    if let Some(tokens) = tokens {
+        mcp = mcp.route_layer(middleware::from_fn_with_state(tokens, auth::require_bearer));
+    }
 
     let mut router = Router::new()
         .route("/healthz", get(|| async { "ok" }))

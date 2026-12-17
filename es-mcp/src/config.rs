@@ -34,18 +34,37 @@ pub enum Transport {
         listen: SocketAddr,
         /// `Host` header allowlist enforced by the MCP transport (DNS-rebinding guard).
         allowed_hosts: Vec<String>,
-        tokens: TokenStore,
+        /// `None`: clients are not authenticated.
+        tokens: Option<TokenStore>,
     },
     /// One client over stdin/stdout; `client_name` labels its audit records.
     Stdio { client_name: String },
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub enum EsAuth {
+    Basic {
+        username: String,
+        password: String,
+    },
+    /// Encoded API key (the `encoded` value returned by `POST /_security/api_key`).
+    ApiKey(String),
+}
+
+impl std::fmt::Debug for EsAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Basic { username, .. } => write!(f, "Basic({username}:<redacted>)"),
+            Self::ApiKey(_) => f.write_str("ApiKey(<redacted>)"),
+        }
+    }
 }
 
 #[derive(Clone)]
 pub struct EsConfig {
     /// Base URL without trailing slash, e.g. `https://es-http.elastic.svc:9200`.
     pub url: String,
-    /// Encoded API key (the `encoded` value returned by `POST /_security/api_key`).
-    pub api_key: String,
+    pub auth: EsAuth,
     /// CA in PEM form (ECK `<cluster>-es-http-certs-public`); `None` turns
     /// certificate verification off.
     pub ca_cert_pem: Option<Vec<u8>>,
@@ -56,7 +75,7 @@ impl std::fmt::Debug for EsConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EsConfig")
             .field("url", &self.url)
-            .field("api_key", &"<redacted>")
+            .field("auth", &self.auth)
             .field("ca_cert_pem", &self.ca_cert_pem.as_ref().map(|_| "<pem>"))
             .field("request_timeout", &self.request_timeout)
             .finish()
@@ -322,15 +341,11 @@ impl Catalog {
     /// Pairs of datasets whose index patterns can match the same index, so
     /// `hidden_fields` of one can be read through the other.
     pub fn overlapping(&self) -> Vec<(&str, &str)> {
-        let covers = |a: &str, b: &str| {
-            a.strip_suffix('*')
-                .is_some_and(|prefix| b.trim_end_matches('*').starts_with(prefix))
-        };
         let defs: Vec<_> = self.datasets.iter().collect();
         let mut found = Vec::new();
         for (i, (a, x)) in defs.iter().enumerate() {
             for (b, y) in &defs[i + 1..] {
-                if covers(&x.index, &y.index) || covers(&y.index, &x.index) {
+                if pattern_covers(&x.index, &y.index) || pattern_covers(&y.index, &x.index) {
                     found.push((a.as_str(), b.as_str()));
                 }
             }
@@ -359,6 +374,12 @@ impl Catalog {
         }
         found
     }
+}
+
+/// Whether the wildcard pattern `a` matches everything `b` matches.
+pub fn pattern_covers(a: &str, b: &str) -> bool {
+    a.strip_suffix('*')
+        .is_some_and(|prefix| b.trim_end_matches('*').starts_with(prefix))
 }
 
 /// Placeholder for the value inside `variants`.
@@ -587,7 +608,7 @@ impl EsConfig {
     pub fn from_env() -> Result<Self> {
         let es = Self {
             url: required_env("ES_URL")?.trim_end_matches('/').to_owned(),
-            api_key: read_api_key()?,
+            auth: EsAuth::from_vars(|name| std::env::var_os(name))?,
             ca_cert_pem: read_ca_cert(std::env::var_os("ES_CA_CERT"))?,
             request_timeout: Duration::from_secs(
                 env_or(
@@ -616,8 +637,10 @@ impl Transport {
             !allowed_hosts.is_empty(),
             "ES_MCP_ALLOWED_HOSTS must not be empty"
         );
-        let tokens_path = required_env("ES_MCP_CLIENT_TOKENS_FILE")?;
-        let tokens = TokenStore::from_file(Path::new(&tokens_path))?;
+        let tokens = std::env::var_os("ES_MCP_CLIENT_TOKENS_FILE")
+            .filter(|path| !path.is_empty())
+            .map(|path| TokenStore::from_file(Path::new(&path)))
+            .transpose()?;
         Ok(Self::Http {
             listen,
             allowed_hosts,
@@ -635,7 +658,7 @@ impl Transport {
     }
 }
 
-/// The API key travels in a header, so plain HTTP is refused unless explicitly
+/// Credentials travel in a header, so plain HTTP is refused unless explicitly
 /// allowed (local tests). Credentials in the URL would end up in logs.
 fn check_es_url(url: &str, allow_http: bool) -> Result<()> {
     let rest = if let Some(rest) = url.strip_prefix("https://") {
@@ -643,7 +666,7 @@ fn check_es_url(url: &str, allow_http: bool) -> Result<()> {
     } else if let Some(rest) = url.strip_prefix("http://") {
         ensure!(
             allow_http,
-            "ES_URL uses http://: the API key would be sent in clear text. Use https:// \
+            "ES_URL uses http://: credentials would be sent in clear text. Use https:// \
              or ES_MCP_ALLOW_INSECURE_HTTP=true for local tests only"
         );
         rest
@@ -653,7 +676,7 @@ fn check_es_url(url: &str, allow_http: bool) -> Result<()> {
     let authority = rest.split('/').next().unwrap_or_default();
     ensure!(
         !authority.contains('@'),
-        "ES_URL must not contain credentials; use ES_API_KEY_FILE"
+        "ES_URL must not contain credentials; use ES_USERNAME and ES_PASSWORD_FILE"
     );
     ensure!(!authority.is_empty(), "ES_URL has no host");
     Ok(())
@@ -663,18 +686,57 @@ fn env_flag(name: &str) -> bool {
     std::env::var(name).is_ok_and(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"))
 }
 
-fn read_api_key() -> Result<String> {
-    let key = if let Some(path) = std::env::var_os("ES_API_KEY_FILE") {
-        std::fs::read_to_string(&path)
-            .with_context(|| format!("reading ES_API_KEY_FILE {path:?}"))?
-    } else if let Ok(key) = std::env::var("ES_API_KEY") {
-        key
-    } else {
-        bail!("set ES_API_KEY_FILE (preferred) or ES_API_KEY");
-    };
-    let key = key.trim().to_owned();
-    ensure!(!key.is_empty(), "Elasticsearch API key is empty");
-    Ok(key)
+impl EsAuth {
+    /// Exactly one of username/password and API key must be configured. An empty
+    /// variable counts as unset.
+    fn from_vars(var: impl Fn(&str) -> Option<OsString>) -> Result<Self> {
+        let secret = |name: &'static str, file: &'static str| -> Result<Option<String>> {
+            let get = |name| var(name).filter(|value| !value.is_empty());
+            match (get(name), get(file)) {
+                (Some(_), Some(_)) => bail!("{name} 與 {file} 只能設定一個"),
+                (Some(value), None) => {
+                    let value = value.into_string();
+                    Ok(Some(
+                        value.map_err(|_| anyhow::anyhow!("{name} 不是 UTF-8 文字"))?,
+                    ))
+                }
+                (None, Some(path)) => {
+                    let text = std::fs::read_to_string(&path)
+                        .with_context(|| format!("無法讀取 {file} {path:?}"))?;
+                    let text = text.trim_end_matches(['\r', '\n']);
+                    ensure!(!text.is_empty(), "{file} {path:?} 是空的");
+                    Ok(Some(text.to_owned()))
+                }
+                (None, None) => Ok(None),
+            }
+        };
+        let username = var("ES_USERNAME")
+            .map(|name| name.to_string_lossy().trim().to_owned())
+            .filter(|name| !name.is_empty());
+        let password = secret("ES_PASSWORD", "ES_PASSWORD_FILE")?;
+        let api_key = secret("ES_API_KEY", "ES_API_KEY_FILE")?;
+        match (username, password, api_key) {
+            (None, None, Some(key)) => {
+                let key = key.trim();
+                ensure!(!key.is_empty(), "Elasticsearch API key 是空的");
+                Ok(Self::ApiKey(key.to_owned()))
+            }
+            (Some(username), Some(password), None) => {
+                ensure!(!username.contains(':'), "ES_USERNAME 不可包含 :");
+                Ok(Self::Basic { username, password })
+            }
+            (None, None, None) => bail!(
+                "沒有設定 Elasticsearch 認證：設定 ES_USERNAME 與 ES_PASSWORD_FILE，或 ES_API_KEY_FILE"
+            ),
+            (_, _, Some(_)) => bail!(
+                "Elasticsearch 認證只能選一種：同時設定了帳號密碼（ES_USERNAME、ES_PASSWORD）與 API key（ES_API_KEY）"
+            ),
+            (Some(_), None, None) => {
+                bail!("有 ES_USERNAME，但沒有 ES_PASSWORD_FILE 或 ES_PASSWORD")
+            }
+            (None, Some(_), None) => bail!("有 Elasticsearch 密碼，但沒有 ES_USERNAME"),
+        }
+    }
 }
 
 /// An empty value counts as unset: client templates expand missing variables to "".
@@ -908,6 +970,87 @@ limits:
         assert!(check_es_url("https://elastic:pw@es:9200", false).is_err());
         assert!(check_es_url("https://", false).is_err());
         assert!(check_es_url("ftp://es", true).is_err());
+    }
+
+    fn auth(vars: &[(&str, &str)]) -> Result<EsAuth> {
+        EsAuth::from_vars(|name| {
+            let (_, value) = vars.iter().find(|(n, _)| *n == name)?;
+            Some((*value).into())
+        })
+    }
+
+    #[test]
+    fn exactly_one_elasticsearch_credential() {
+        let dir = std::env::temp_dir().join(format!("es-mcp-auth-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str, text: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, text).unwrap();
+            path.to_str().unwrap().to_owned()
+        };
+        let (password, key) = (file("password", " p:w \n"), file("key", "a2V5\n"));
+        let basic = EsAuth::Basic {
+            username: "reader".into(),
+            password: " p:w ".into(),
+        };
+        for vars in [
+            [("ES_USERNAME", "reader"), ("ES_PASSWORD", " p:w ")],
+            [("ES_USERNAME", "reader"), ("ES_PASSWORD_FILE", &password)],
+        ] {
+            assert_eq!(auth(&vars).unwrap(), basic);
+        }
+        for vars in [
+            &[("ES_API_KEY", "a2V5")][..],
+            &[("ES_API_KEY_FILE", &key)],
+            &[
+                ("ES_API_KEY", "a2V5"),
+                ("ES_USERNAME", ""),
+                ("ES_PASSWORD", ""),
+            ],
+        ] {
+            assert_eq!(auth(vars).unwrap(), EsAuth::ApiKey("a2V5".into()));
+        }
+        assert!(!format!("{basic:?}").contains("p:w"));
+
+        let empty = file("empty", "\n");
+        for (vars, expected) in [
+            (&[][..], "沒有設定 Elasticsearch 認證"),
+            (&[("ES_USERNAME", "reader")], "沒有 ES_PASSWORD_FILE"),
+            (&[("ES_PASSWORD", "x")], "沒有 ES_USERNAME"),
+            (
+                &[
+                    ("ES_USERNAME", "r"),
+                    ("ES_PASSWORD", "x"),
+                    ("ES_API_KEY", "k"),
+                ],
+                "只能選一種",
+            ),
+            (&[("ES_USERNAME", "r"), ("ES_API_KEY", "k")], "只能選一種"),
+            (
+                &[
+                    ("ES_USERNAME", "r"),
+                    ("ES_PASSWORD", "x"),
+                    ("ES_PASSWORD_FILE", &password),
+                ],
+                "只能設定一個",
+            ),
+            (
+                &[("ES_USERNAME", "a:b"), ("ES_PASSWORD", "x")],
+                "不可包含 :",
+            ),
+            (
+                &[("ES_USERNAME", "r"), ("ES_PASSWORD_FILE", &empty)],
+                "是空的",
+            ),
+            (
+                &[("ES_API_KEY_FILE", "/no/such/key")],
+                "無法讀取 ES_API_KEY_FILE",
+            ),
+        ] {
+            let message = format!("{:#}", auth(vars).unwrap_err());
+            assert!(message.contains(expected), "{vars:?}: {message}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

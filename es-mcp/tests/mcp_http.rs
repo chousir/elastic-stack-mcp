@@ -6,7 +6,7 @@ use std::{sync::Arc, time::Duration};
 use es_mcp::{
     auth::TokenStore,
     build_router,
-    config::{Catalog, EsConfig},
+    config::{Catalog, EsAuth, EsConfig},
     es_client::EsClient,
     mcp::AppState,
 };
@@ -34,19 +34,23 @@ async fn start() -> Harness {
 }
 
 async fn start_with(config: &str) -> Harness {
+    let tokens = TokenStore::parse(&format!("openwebui:{TOKEN}")).unwrap();
+    start_as(config, EsAuth::ApiKey(ES_KEY.into()), Some(tokens)).await
+}
+
+async fn start_as(config: &str, auth: EsAuth, tokens: Option<TokenStore>) -> Harness {
     let es = MockServer::start().await;
     let catalog = Catalog::from_yaml(config).unwrap();
     let es_client = EsClient::new(
         &EsConfig {
             url: es.uri(),
-            api_key: ES_KEY.into(),
+            auth,
             ca_cert_pem: None,
             request_timeout: Duration::from_secs(5),
         },
         &catalog.limits,
     )
     .unwrap();
-    let tokens = TokenStore::parse(&format!("openwebui:{TOKEN}")).unwrap();
 
     let shutdown = CancellationToken::new();
     let app = build_router(
@@ -54,7 +58,7 @@ async fn start_with(config: &str) -> Harness {
             es: es_client,
             catalog,
         }),
-        Arc::new(tokens),
+        tokens.map(Arc::new),
         vec!["127.0.0.1".into()],
         shutdown.child_token(),
         None,
@@ -143,6 +147,32 @@ async fn mcp_requires_valid_bearer_token() {
         assert_eq!(response.status(), 401);
         assert_eq!(response.headers()["www-authenticate"], "Bearer");
     }
+}
+
+#[tokio::test]
+async fn without_tokens_clients_are_served_and_elasticsearch_gets_basic_auth() {
+    let basic = EsAuth::Basic {
+        username: "reader".into(),
+        password: "pass:word".into(),
+    };
+    let h = start_as(SURICATA, basic, None).await;
+    Mock::given(method("POST"))
+        .and(path("/alert-rollover-*/_field_caps"))
+        .and(header("Authorization", "Basic cmVhZGVyOnBhc3M6d29yZA=="))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(field_caps_body(&["alert-rollover-000001"])),
+        )
+        .expect(1)
+        .mount(&h.es)
+        .await;
+    let call = json!({
+        "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+        "params": { "name": "get_field_catalog", "arguments": { "dataset": "alert" } }
+    });
+    let response = h.rpc(None, call).await;
+    assert_eq!(response.status(), 200);
+    let reply: Value = response.json().await.unwrap();
+    assert!(tool_text(&reply["result"]).contains("src_ip"), "{reply}");
 }
 
 #[tokio::test]

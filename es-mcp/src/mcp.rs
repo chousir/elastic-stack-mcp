@@ -48,7 +48,7 @@ pub struct EsMcp {
 
 impl EsMcp {
     pub fn new(state: Arc<AppState>) -> Self {
-        Self::with_client(state, "unknown")
+        Self::with_client(state, "anonymous")
     }
 
     pub fn with_client(state: Arc<AppState>, client: &str) -> Self {

@@ -1,0 +1,31 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "vllm": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "vLLM",
+      "options": { "baseURL": "{env:VLLM_BASE_URL}", "apiKey": "{env:VLLM_API_KEY}" },
+      "models": { "qwen4": { "name": "Qwen4", "limit": { "context": 65536, "output": 8192 } } }
+    }
+  },
+  "model": "vllm/qwen4",
+  "mcp": {
+    "es": {
+      "type": "local",
+      "command": [
+        "docker", "run", "-i", "--rm",
+        "-v", "{env:ES_PASSWORD_PATH}:/run/secrets/es-password:ro",
+        "-v", "{env:DATASETS_PATH}:/etc/es-mcp/datasets.yaml:ro",
+        "-e", "ES_USERNAME={env:ES_USERNAME}", "-e", "ES_PASSWORD_FILE=/run/secrets/es-password",
+        "-e", "ES_URL={env:ES_URL}",
+        "-e", "ES_MCP_TRANSPORT=stdio",
+        "-e", "ES_MCP_CLIENT_NAME=opencode-{env:USER}",
+        "es-mcp:dev"
+      ],
+      "enabled": true,
+      "timeout": 60000
+    }
+  },
+  "share": "disabled",
+  "autoupdate": false
+}

@@ -1,0 +1,26 @@
+- name: 組合驗證參數
+  ansible.builtin.set_fact:
+    verify_args: >-
+      {{ ['--datasets', datasets_file, '--llm-url', vllm_base_url, '--llm-model', vllm_model]
+      + (['--llm-key-file', deploy_dir ~ '/secrets/vllm-api-key'] if vllm_api_key else [])
+      + (['--mcp-token-file', deploy_dir ~ '/secrets/token-verify'] if es_mcp_auth_token else [])
+      + (['--clients', client_names | join(','), '--skills', skills_dir] if client_names else [])
+      + (['--webui-admin', deploy_dir ~ '/secrets/webui-admin.json'] if webui_enabled else [])
+      + (['--compose-dir', deploy_dir] if compose_roles else [])
+      + verify_target_args }}
+
+- name: 執行 scripts/verify-offline.sh
+  ansible.builtin.command:
+    argv: "{{ [playbook_dir ~ '/../scripts/verify-offline.sh'] + verify_args }}"
+  register: verify_result
+  changed_when: false
+  failed_when: false
+
+- name: 驗證結果
+  ansible.builtin.assert:
+    that: verify_result.rc == 0
+    success_msg: "{{ verify_result.stdout }}"
+    fail_msg: |-
+      部署完成，但驗證失敗。修正後重跑 playbook；各步驟的排查方式見 docs/setup.md 的「驗證失敗時」。
+      {{ verify_result.stdout }}
+      {{ verify_result.stderr }}

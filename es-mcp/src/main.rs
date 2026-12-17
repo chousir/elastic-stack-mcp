@@ -67,7 +67,7 @@ async fn serve_http(
     state: Arc<AppState>,
     listen: SocketAddr,
     allowed_hosts: Vec<String>,
-    tokens: TokenStore,
+    tokens: Option<TokenStore>,
 ) -> Result<()> {
     let metrics = metrics_exporter_prometheus::PrometheusBuilder::new()
         .install_recorder()
@@ -75,15 +75,20 @@ async fn serve_http(
     tracing::info!(
         transport = "http",
         %listen,
-        clients = tokens.len(),
+        clients = tokens.as_ref().map(TokenStore::len),
         allowed_hosts = ?allowed_hosts,
         "serving"
     );
+    if tokens.is_none() {
+        tracing::warn!(
+            "ES_MCP_CLIENT_TOKENS_FILE is not set: clients are NOT authenticated, anyone who can reach this port can query the datasets"
+        );
+    }
 
     let shutdown = CancellationToken::new();
     let app = build_router(
         state,
-        Arc::new(tokens),
+        tokens.map(Arc::new),
         allowed_hosts,
         shutdown.child_token(),
         Some(metrics),

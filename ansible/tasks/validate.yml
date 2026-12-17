@@ -1,0 +1,44 @@
+- name: 檢查 ansible/group_vars/all 的必填值
+  ansible.builtin.assert:
+    that: problems | length == 0
+    fail_msg: "{{ problems | join('\n') }}"
+    quiet: true
+  vars:
+    problems: "{{ checks | rejectattr('that') | map(attribute='message') | map('regex_replace', '^', '- ') }}"
+    checks:
+      - that: "{{ datasets_file is match('/') and datasets_file is file }}"
+        message: "datasets_file 要填你的 datasets.yaml 的絕對路徑，目前是「{{ datasets_file }}」。範例：examples/suricata/datasets.yaml"
+      - that: "{{ skills_dir is match('/') and (skills_dir ~ '/elastic-query-basics/SKILL.md') is file }}"
+        message: "skills_dir 要填你的 Skill 目錄的絕對路徑，而且要有 elastic-query-basics/SKILL.md（從 repo 的 skills/ 複製）。目前是「{{ skills_dir }}」"
+      - that: "{{ es_url is match('https://[^/@]+') }}"
+        message: "es_url 要以 https:// 開頭，且不含帳號密碼"
+      - that: "{{ vllm_base_url is match('https?://.+/v1/?$') }}"
+        message: "vllm_base_url 要是 http:// 或 https:// 開頭、/v1 結尾"
+      - that: "{{ (es_url ~ ' ' ~ vllm_base_url) is not search('://(localhost|127\\.|\\[::1\\])') }}"
+        message: "es_url 與 vllm_base_url 不能用 localhost 或 127.0.0.1：容器內連不到，改用主機 IP"
+      - that: "{{ (es_password | length > 0) != (es_api_key | length > 0) }}"
+        message: "secrets.yml 的 es_password 與 es_api_key 要剛好填一個"
+      - that: "{{ (es_username | length > 0) == (es_password | length > 0) }}"
+        message: "用帳號密碼時要填 es_username 與 es_password；用 API key 時 es_username 留空"
+      - that: "{{ not es_ca_file or (es_ca_file is match('/') and es_ca_file is file) }}"
+        message: "es_ca_file 找不到：{{ es_ca_file }}。填絕對路徑，或留空（不驗證 ES 憑證）"
+      - that: "{{ vllm_context_length | int >= 65536 }}"
+        message: "vllm_context_length 不可低於 65536"
+      - that: "{{ not webui_enabled or webui_admin_password | length >= 8 }}"
+        message: "secrets.yml 的 webui_admin_password 至少 8 個字元（webui_enabled 是 true）"
+
+- name: 整理執行身分與 Skill 清單
+  ansible.builtin.set_fact:
+    run_uid: "{{ ansible_facts.user_uid if ansible_facts.user_uid != 0 else 65532 }}"
+    run_gid: "{{ ansible_facts.user_gid if ansible_facts.user_uid != 0 else 65532 }}"
+    skill_names: "{{ query('ansible.builtin.fileglob', skills_dir ~ '/*/SKILL.md') | map('dirname') | map('basename') | sort }}"
+    client_names: "{{ (['webui'] if webui_enabled else []) + (['hermes'] if hermes_enabled else []) + (['opencode'] if opencode_enabled else []) }}"
+
+- name: 建立部署目錄
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0700"
+  loop:
+    - "{{ deploy_dir }}"
+    - "{{ deploy_dir }}/secrets"

@@ -1,0 +1,10 @@
+  open-webui:
+    image: {{ webui_image | to_json }}
+    restart: unless-stopped
+    ports:
+      - "{{ webui_bind }}:{{ webui_port }}:8080"
+    extra_hosts: {{ docker_extra_hosts | to_json }}
+    env_file:
+      - { path: ./webui/webui.env, format: raw }
+    volumes:
+      - open-webui:/app/backend/data

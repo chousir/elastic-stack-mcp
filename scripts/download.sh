@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 在可連網的 Debian 13（amd64）機器下載 airgap 套件到 packages/，並打包成 elastic-stack-mcp-airgap-<日期>.tar。見 download.md。
-#   scripts/download.sh                 # 預設群組：project elastic clients bin
-#   scripts/download.sh clients bin     # 只下載指定群組
+#   scripts/download.sh                 # 預設群組：project clients bin test
+#   scripts/download.sh clients          # 只下載指定群組
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -12,13 +12,20 @@ OPEN_WEBUI_IMAGE=ghcr.io/open-webui/open-webui:v0.14.0
 HERMES_IMAGE=nousresearch/hermes-agent:v1.0.1
 OPENCODE_IMAGE=ghcr.io/anomalyco/opencode:1.19.6
 OPENCODE_VERSION=v1.19.6
+K3S_IMAGE=rancher/k3s:v1.37.3-k3s1
+K3S_SYSTEM_IMAGES=(rancher/mirrored-pause:3.10.2 rancher/mirrored-coredns-coredns:1.15.0 rancher/local-path-provisioner:v0.0.37
+  rancher/mirrored-library-busybox:1.38.0)
 
 out="$PWD/packages"
 groups=("$@")
-[[ ${#groups[@]} -gt 0 ]] || groups=(project elastic clients bin)
-images_tsv="$out/.images.tsv" # file<TAB>tag<TAB>image id<TAB>repo digest
+[[ ${#groups[@]} -gt 0 ]] || groups=(project clients bin test)
+images_tsv="$out/.images.tsv" # file<TAB>tag<TAB>layers id<TAB>repo digest
 mkdir -p "$out"/{images,bin,repo,skills}
 touch "$images_tsv"
+
+layers_id() { # 各層內容的雜湊；image id 會因 Docker 的儲存方式（overlay2、containerd）不同
+  local layers; layers=$(docker image inspect -f '{{json .RootFS.Layers}}' "$1" 2>/dev/null) && sha256sum <<< "$layers" | cut -d' ' -f1
+}
 
 save() { # save <file> <image...>
   local file=$1; shift
@@ -30,7 +37,7 @@ save() { # save <file> <image...>
   grep -v "^images/$file"$'\t' "$images_tsv" > "$images_tsv.new" || true
   for image in "$@"; do
     printf 'images/%s\t%s\t%s\t%s\n' "$file" "$image" \
-      "$(docker image inspect -f '{{.Id}}' "$image")" \
+      "$(layers_id "$image")" \
       "$(docker image inspect -f '{{if .RepoDigests}}{{index .RepoDigests 0}}{{else}}-{{end}}' "$image")" >> "$images_tsv.new"
   done
   mv "$images_tsv.new" "$images_tsv"
@@ -56,7 +63,10 @@ for src in map(pathlib.Path, sys.argv[2:]):
 PY
 }
 
-elastic() { save elasticsearch.tar.gz "$ELASTICSEARCH_IMAGE"; }
+test() {
+  docker build -t elastic-stack-mcp:ansible-test ansible/tests
+  save test.tar.gz elastic-stack-mcp:ansible-test "$ELASTICSEARCH_IMAGE" "$K3S_IMAGE" "${K3S_SYSTEM_IMAGES[@]}"
+}
 
 clients() {
   save open-webui.tar.gz "$OPEN_WEBUI_IMAGE"
@@ -75,8 +85,8 @@ bin() {
 
 for g in "${groups[@]}"; do
   case "$g" in
-    project | elastic | clients | bin) echo "== $g"; "$g" ;;
-    *) echo "unknown group: $g (project elastic clients bin)" >&2; exit 2 ;;
+    project | clients | bin | test) echo "== $g"; "$g" ;;
+    *) echo "unknown group: $g (project clients bin test)" >&2; exit 2 ;;
   esac
 done
 
@@ -84,7 +94,7 @@ cd "$out"
 find . -type f ! -name SHA256SUMS ! -name MANIFEST ! -name .images.tsv -printf '%P\0' | sort -z | xargs -0 sha256sum > SHA256SUMS
 {
   printf '# elastic-stack-mcp airgap %s (git %s)\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(git -C .. rev-parse --short HEAD)"
-  printf '# file\t<path>\t<bytes>\n# image\t<file>\t<tag>\t<image id>\t<repo digest>\n'
+  printf '# file\t<path>\t<bytes>\n# image\t<file>\t<tag>\t<layers id>\t<repo digest>\n'
   find . -type f ! -name MANIFEST ! -name SHA256SUMS ! -name .images.tsv -printf 'file\t%P\t%s\n' | sort
   sed 's/^/image\t/' .images.tsv | sort
 } > MANIFEST

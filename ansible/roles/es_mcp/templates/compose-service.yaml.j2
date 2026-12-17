@@ -1,0 +1,32 @@
+  es-mcp:
+    image: {{ es_mcp_image | to_json }}
+    restart: unless-stopped
+    user: "{{ run_uid }}:{{ run_gid }}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    cpus: 1
+    mem_limit: 256m
+    ports:
+      - "127.0.0.1:{{ es_mcp_port }}:8080"
+    extra_hosts: {{ docker_extra_hosts | to_json }}
+    labels:
+      elastic-mcp.config: "{{ es_mcp_config_id }}"
+    environment:
+      ES_URL: {{ es_url | to_json }}
+{% if es_password %}
+      ES_USERNAME: {{ es_username | to_json }}
+      ES_PASSWORD_FILE: /run/secrets/es-password
+{% else %}
+      ES_API_KEY_FILE: /run/secrets/es-api-key
+{% endif %}
+{% if es_ca_file %}
+      ES_CA_CERT: /run/secrets/ca.crt
+{% endif %}
+{% if es_mcp_auth_token %}
+      ES_MCP_CLIENT_TOKENS_FILE: /run/secrets/tokens
+{% endif %}
+      ES_MCP_ALLOWED_HOSTS: localhost,127.0.0.1,es-mcp
+    volumes:
+      - { type: bind, source: ./es-mcp/config, target: /etc/es-mcp, read_only: true, bind: { create_host_path: false } }
+      - { type: bind, source: ./es-mcp/secrets, target: /run/secrets, read_only: true, bind: { create_host_path: false } }

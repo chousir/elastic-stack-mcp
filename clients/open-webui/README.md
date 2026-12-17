@@ -1,18 +1,12 @@
 # Open WebUI
 
-Open WebUI v0.14.0，只支援 MCP Streamable HTTP。啟動與 token 見 [docs/setup.md](../../docs/setup.md) 的 E3。
+Open WebUI v0.14.0，由 playbook 部署到本機 Docker 或 K8s（`ansible/roles/webui/`），只支援 MCP Streamable HTTP。部署與使用見 [docs/setup.md](../../docs/setup.md)。
 
-1. Admin Settings → Connections → 新增 OpenAI API：URL 填 `$VLLM_BASE_URL`，有 key 時填入。
-2. Admin Settings → External Tools → 新增：
+| 內容 | 設定方式 |
+| :--- | :--- |
+| 模型服務、es-mcp 連線、第一個管理員 | 環境變數 |
+| Skill、模型「資料分析」（`data-analyst`，掛好 Skill 與 es-mcp 工具） | playbook 以管理員身分呼叫 API 匯入；Skill 存在 Open WebUI 的資料庫，不能用掛載 |
 
-   | 欄位 | 值 |
-   | :--- | :--- |
-   | Type | `MCP (Streamable HTTP)` |
-   | URL（單機 compose） | `http://es-mcp:8080/mcp` |
-   | URL（K8s） | `http://es-mcp.soc.svc:8080/mcp` |
-   | Auth | Bearer，填入 `tokens` 中 `openwebui:` 那一行的 token |
-
-3. Workspace → Skills → Import `packages/skills/` 中的每個 zip（通用 Skill 與 pipeline）。
-4. 把這些 Skill 與 es-mcp 工具掛到分析用的 Model。
-
-URL 的 host 必須在 es-mcp 的 `ES_MCP_ALLOWED_HOSTS`，否則回 403。
+- `webui_persistent_config: false` 時，網頁 Admin Settings 的修改在容器重啟後還原，一律以 `main.yml` 為準；使用者、對話、Skill 與模型不受影響。
+- 「資料分析」已存在時，playbook 只補上缺少的 Skill 與工具，並更新底層模型名稱，不覆寫在網頁改過的提示詞與參數。
+- 從 `skills_dir` 刪除的 Skill 不會從 Open WebUI 移除，到 Workspace → Skills 手動刪除。

@@ -6,7 +6,7 @@ mod common;
 use std::process::Command;
 
 use common::{
-    Admin, ago, correlate_params, err, esql_params, field_values, ok, read_only_api_key,
+    Admin, READER, ago, correlate_params, err, esql_params, field_values, ok, read_only_user,
     summarize_params,
 };
 use es_mcp::{
@@ -99,8 +99,8 @@ async fn every_tool_works_on_orders() {
     let now = Timestamp::now();
     seed(&admin, now).await;
     let catalog = Catalog::from_yaml(include_str!("../../examples/orders/datasets.yaml")).unwrap();
-    let api_key = read_only_api_key(&admin, &catalog).await;
-    let es = admin.client(&api_key, &catalog);
+    let reader = read_only_user(&admin, &catalog).await;
+    let es = admin.client(reader, &catalog);
 
     let text = datasets::run(&catalog).text;
     assert!(
@@ -252,20 +252,21 @@ async fn every_tool_works_on_orders() {
     );
     println!("✓ summarize_by_key sku\n{text}");
 
-    subcommands(&admin, &api_key).await;
+    subcommands(&admin).await;
 }
 
 /// The real binary: drafts load unchanged, and `check-datasets` reports
 /// what does not fit.
-async fn subcommands(admin: &Admin, api_key: &str) {
+async fn subcommands(admin: &Admin) {
     let dir = std::env::temp_dir().join("es-mcp-e2e");
     std::fs::create_dir_all(&dir).unwrap();
-    let run = |args: &[&str]| {
+    let run_as = |(username, password): (&str, &str), args: &[&str]| {
         let output = Command::new(env!("CARGO_BIN_EXE_es-mcp"))
             .args(args)
             .env_clear()
             .env("ES_URL", &admin.url)
-            .env("ES_API_KEY", api_key)
+            .env("ES_USERNAME", username)
+            .env("ES_PASSWORD", password)
             .env("ES_MCP_ALLOW_INSECURE_HTTP", "true")
             .env("ES_MCP_CONFIG_DIR", &dir)
             .output()
@@ -276,6 +277,7 @@ async fn subcommands(admin: &Admin, api_key: &str) {
             String::from_utf8(output.stderr).unwrap(),
         )
     };
+    let run = |args: &[&str]| run_as(READER, args);
     let config = dir.join("datasets.yaml");
     for (name, index) in [("orders", "orders-*"), ("products", "products")] {
         let (success, draft, stderr) = run(&["init-dataset", "--name", name, "--index", index]);
@@ -320,5 +322,12 @@ async fn subcommands(admin: &Admin, api_key: &str) {
         assert_eq!(ok, success, "{yaml}: {report}{stderr}");
         assert!(report.contains(expected), "{yaml}: {report}{stderr}");
     }
+    let (ok, report, _) = run_as(("elastic", &admin.password), &["check-datasets"]);
+    assert!(
+        !ok && report.contains("多了 cluster:manage_security"),
+        "{report}"
+    );
+    let (ok, _, stderr) = run_as((READER.0, "wrong"), &["check-datasets"]);
+    assert!(!ok && stderr.contains("ES 認證失敗"), "{stderr}");
     println!("✓ init-dataset / check-datasets");
 }

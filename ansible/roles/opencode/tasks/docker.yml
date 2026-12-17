@@ -1,0 +1,30 @@
+- name: 建立 opencode 的目錄
+  ansible.builtin.file:
+    path: "{{ deploy_dir }}/opencode/{{ item }}"
+    state: directory
+    owner: "{{ run_uid }}"
+    group: "{{ run_gid }}"
+    mode: "0700"
+  loop: [home, work, work/.opencode, work/.opencode/agents, work/.opencode/skills]
+
+- name: 寫入 opencode 的環境變數
+  ansible.builtin.template:
+    src: opencode.env.j2
+    dest: "{{ deploy_dir }}/opencode/opencode.env"
+    mode: "0600"
+
+- name: 寫入 opencode.json
+  ansible.builtin.template:
+    src: opencode.json.j2
+    dest: "{{ deploy_dir }}/opencode/work/opencode.json"
+    owner: "{{ run_uid }}"
+    group: "{{ run_gid }}"
+    mode: "0600"
+
+- name: 放入分析 agent
+  ansible.builtin.copy:
+    src: data-analyst.md
+    dest: "{{ deploy_dir }}/opencode/work/.opencode/agents/data-analyst.md"
+    owner: "{{ run_uid }}"
+    group: "{{ run_gid }}"
+    mode: "0600"

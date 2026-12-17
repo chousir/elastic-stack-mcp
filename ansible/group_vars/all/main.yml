@@ -1,0 +1,92 @@
+# 部署設定。密碼與 API key 放在 secrets.yml（由 secrets.example.yml 複製）。
+
+# 部署目錄：產生的 compose.yaml、設定、token 與 client 資料都在這裡
+deploy_dir: "{{ lookup('env', 'HOME') }}/elastic-mcp"
+# 你的 datasets.yaml 的絕對路徑（必填）；可從 examples/suricata/datasets.yaml 複製後修改
+datasets_file: ""
+# 你的 Skill 目錄的絕對路徑（必填）；每個子目錄是一個 Skill，要包含從 skills/ 複製的 elastic-query-basics
+skills_dir: ""
+
+# Elasticsearch 位址，https:// 開頭
+es_url: ""
+# 在 Kibana 建立的唯讀使用者；改用 API key（secrets.yml 的 es_api_key）時留空
+es_username: es-mcp-reader
+# ES 的 CA 憑證檔絕對路徑：填了就驗證 ES 憑證，留空不驗證
+es_ca_file: ""
+
+# 模型服務的 OpenAI 相容 API，以 /v1 結尾
+vllm_base_url: ""
+# 模型名稱，與 vLLM 的 --served-model-name 相同
+vllm_model: qwen4
+# 模型的 context 長度，不可低於 65536
+vllm_context_length: 65536
+
+# 要部署 Open WebUI 時填 true
+webui_enabled: true
+# 要部署 Hermes 時填 true（只在本機 Docker）
+hermes_enabled: true
+# 要部署 opencode 時填 true（只在本機 Docker）
+opencode_enabled: true
+
+# true：替每個 client 產生 token，es-mcp 拒絕沒有 token 的連線；false：不驗證 client 身分
+es_mcp_auth_token: false
+# Open WebUI 第一個管理員的 email，只用來登入；密碼在 secrets.yml
+webui_admin_email: admin@example.internal
+# true：保留在 Open WebUI 網頁修改的系統設定，但這裡的模型與 es-mcp 設定只在第一次部署生效
+webui_persistent_config: false
+
+# Docker 部署使用的 es-mcp 映像
+es_mcp_image: es-mcp:dev
+# Docker 部署使用的 Open WebUI 映像
+webui_image: ghcr.io/open-webui/open-webui:v0.14.0
+# Hermes 映像
+hermes_image: nousresearch/hermes-agent:v1.0.1
+# opencode 映像
+opencode_image: ghcr.io/anomalyco/opencode:1.19.6
+# es-mcp 在本機的 port，只綁 127.0.0.1
+es_mcp_port: 8080
+# Open WebUI 在本機綁定的位址；0.0.0.0 開放其他電腦連線
+webui_bind: 127.0.0.1
+# Open WebUI 在本機的 port
+webui_port: 3000
+# 容器內要加的主機名稱解析，格式 "名稱:IP"；DNS 查不到 ES 或 vLLM 的名稱時使用
+docker_extra_hosts: []
+
+# kubeconfig 的路徑
+k8s_kubeconfig: "{{ lookup('env', 'HOME') }}/.kube/config"
+# 部署的 namespace，不存在時建立
+k8s_namespace: elastic-mcp
+# 內部 registry 中的 es-mcp 映像（deploy-k8s.yml 必填），例如 registry.internal/es-mcp:dev
+k8s_es_mcp_image: ""
+# 內部 registry 中的 Open WebUI 映像（deploy-k8s.yml 且 webui_enabled 時必填）
+k8s_webui_image: ""
+# registry 需要登入時，namespace 中 imagePullSecret 的名稱
+k8s_image_pull_secret: ""
+# es-mcp 的 Pod 數量
+k8s_es_mcp_replicas: 2
+# es-mcp 的 Service 類型：ClusterIP、NodePort 或 LoadBalancer
+k8s_es_mcp_service_type: ClusterIP
+# es-mcp 的 NodePort（30000-32767），類型是 NodePort 時必填；只有執行 es-mcp Pod 的節點會回應
+k8s_es_mcp_node_port: 30080
+# 叢集外可連到 es-mcp 的來源網段，例如 ["10.0.0.0/24"]；Open WebUI 的 Pod 一律可連
+k8s_es_mcp_allowed_cidrs: []
+# 用 Ingress 開放 es-mcp 時的主機名稱，留空不建立 Ingress
+k8s_ingress_host: ""
+# Ingress class 名稱
+k8s_ingress_class: ""
+# Ingress 的 TLS Secret 名稱，留空為 http
+k8s_ingress_tls_secret: ""
+# Ingress controller 所在的 namespace，用 Ingress 時必填（NetworkPolicy 放行）
+k8s_ingress_namespace: ""
+# Ingress 的 annotations；來源網段要由 Ingress controller 限制
+k8s_ingress_annotations: {}
+# 本機的 opencode 與 Hermes 連到 K8s 上 es-mcp 的位址，例如 http://10.0.0.11:30080
+k8s_es_mcp_url: ""
+# Open WebUI 的 Service 類型：ClusterIP、NodePort 或 LoadBalancer
+k8s_webui_service_type: ClusterIP
+# Open WebUI 的 NodePort（30000-32767），類型是 NodePort 時必填
+k8s_webui_node_port: 30300
+# Open WebUI 資料 PVC 的 StorageClass，留空使用叢集預設
+k8s_storage_class: ""
+# Open WebUI 資料 PVC 的大小
+k8s_webui_storage_size: 10Gi
