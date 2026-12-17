@@ -36,12 +36,12 @@ case "${1:-test}" in
     ;;
   check)
     deps_image
-    docker run --rm --network=none -v "$PWD:/work:ro" -v es-mcp-target:/target -e CARGO_TARGET_DIR=/target \
+    docker run --rm --network=none -v "$PWD:/work:ro" -v "$PWD/../examples:/examples:ro" -v es-mcp-target:/target -e CARGO_TARGET_DIR=/target \
       -w /work es-mcp:deps cargo clippy --locked --offline --all-targets -- -D warnings
     ;;
   test)
     python3 -I ../scripts/check.py
-    docker build "${build_args[@]}" --target test -t es-mcp:test .
+    docker build "${build_args[@]}" --target test --build-context examples=../examples -t es-mcp:test .
     ;;
   image)
     docker build "${build_args[@]}" -t es-mcp:dev .

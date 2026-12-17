@@ -10,11 +10,12 @@
   },
   "model": "vllm/qwen4",
   "mcp": {
-    "soc-es": {
+    "es": {
       "type": "local",
       "command": [
         "docker", "run", "-i", "--rm",
         "-v", "{env:ES_MCP_SECRETS_DIR}/es-api-key:/run/secrets/es-api-key:ro",
+        "-v", "{env:ES_MCP_DATASETS}:/etc/es-mcp/datasets.yaml:ro",
         "-e", "ES_API_KEY_FILE=/run/secrets/es-api-key",
         "-e", "ES_URL={env:ES_URL}",
         "-e", "ES_MCP_TRANSPORT=stdio",

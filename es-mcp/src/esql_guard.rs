@@ -7,7 +7,15 @@
 //! else is left to Elasticsearch, and the ES role remains the real permission
 //! boundary.
 
-use crate::config::Catalog;
+use std::{
+    collections::{BTreeSet, HashSet},
+    sync::Arc,
+};
+
+use crate::{
+    config::{Catalog, is_same_or_child},
+    field_types::{TypeMap, is_number},
+};
 
 /// Why a query was refused; `rule` labels the metric.
 #[derive(Debug, PartialEq, Eq)]
@@ -28,8 +36,10 @@ impl Rejection {
 /// What the guard learned about an accepted query.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Analysis {
-    /// Protocols named in `FROM`, in query order.
-    pub protocols: Vec<String>,
+    /// Datasets named in `FROM`, in query order.
+    pub datasets: Vec<String>,
+    /// Time field shared by those datasets; `None` when they have none.
+    pub time_field: Option<String>,
     /// The query aggregates with `STATS` (allows the longer time window).
     pub has_stats: bool,
 }
@@ -49,7 +59,7 @@ const ALLOWED_COMMANDS: &[&str] = &[
     "GROK",
     "MV_EXPAND",
 ];
-/// Commands that may mention a `drop_by_default` field: filtering on it is
+/// Commands that may mention a `hidden_fields` field: filtering on it is
 /// fine, returning or deriving output from it is not.
 const FILTER_ONLY: &[&str] = &["WHERE", "DROP"];
 const MAX_QUERY_CHARS: usize = 4000;
@@ -63,7 +73,8 @@ pub fn analyze(query: &str, catalog: &Catalog) -> Result<Analysis, Rejection> {
     }
     let commands = lex(query)?;
     let source = commands.first().map_or("", |c| c.text.trim());
-    let protocols = check_from(source, catalog)?;
+    let datasets = check_from(source, catalog)?;
+    let time_field = shared_time_field(&datasets, catalog)?;
 
     let mut has_stats = false;
     let mut has_keep = false;
@@ -91,22 +102,151 @@ pub fn analyze(query: &str, catalog: &Catalog) -> Result<Analysis, Rejection> {
         has_keep |= name == "KEEP";
     }
 
-    check_ecs_fields(&commands, catalog)?;
-    check_dropped_fields(&commands, catalog, &protocols)?;
-    check_common_mistakes(&commands, &catalog.time_field)?;
+    check_hidden_fields(&commands, catalog, &datasets)?;
+    check_common_mistakes(&commands, time_field.as_deref())?;
 
     if !has_stats && !has_keep {
         return Err(Rejection::new(
             "keep_required",
-            "沒有 STATS 的明細查詢必須用 KEEP 列出需要的欄位（事件可能有上百個欄位），\
-             例如 `| KEEP @timestamp, src_ip, dest_ip, alert.signature`。不確定欄位時先用 get_field_catalog。",
+            format!(
+                "沒有 STATS 的明細查詢必須用 KEEP 列出需要的欄位（一筆資料可能有上百個欄位），\
+                 例如 `| KEEP {}`。不確定欄位時先用 get_field_catalog。",
+                keep_example(&datasets[0], catalog)
+            ),
         ));
     }
 
     Ok(Analysis {
-        protocols,
+        datasets,
+        time_field,
         has_stats,
     })
+}
+
+fn keep_example(dataset: &str, catalog: &Catalog) -> String {
+    let mut fields: Vec<&str> = catalog.datasets[dataset]
+        .time_field
+        .as_deref()
+        .into_iter()
+        .collect();
+    fields.extend(catalog.example_fields(dataset, 3));
+    if fields.is_empty() {
+        "欄位1, 欄位2".to_owned()
+    } else {
+        fields.join(", ")
+    }
+}
+
+/// One time window is applied to the whole query, so every dataset in `FROM`
+/// must agree on the field it applies to.
+fn shared_time_field(datasets: &[String], catalog: &Catalog) -> Result<Option<String>, Rejection> {
+    let field = |d: &String| catalog.datasets[d].time_field.as_deref();
+    let first = datasets.first().and_then(field);
+    if datasets.iter().all(|d| field(d) == first) {
+        return Ok(first.map(str::to_owned));
+    }
+    let described: Vec<String> = datasets
+        .iter()
+        .map(|d| format!("{d}（{}）", field(d).unwrap_or("無時間欄位")))
+        .collect();
+    Err(Rejection::new(
+        "time_field_mismatch",
+        format!(
+            "同一查詢的資料集必須使用相同的時間欄位，這些不同：{}。請分成多個查詢，或用關聯工具跨資料集比對。",
+            described.join("、")
+        ),
+    ))
+}
+
+/// Checks that need the live mapping: guessed field names (`field_aliases`)
+/// and numeric fields compared with strings. `types` follows
+/// `analysis.datasets`; `None` means the mapping could not be read.
+pub fn check_fields(
+    query: &str,
+    catalog: &Catalog,
+    analysis: &Analysis,
+    types: &[Option<Arc<TypeMap>>],
+) -> Result<(), Rejection> {
+    let commands = lex(query)?;
+    let exists = |field: &str| {
+        analysis.datasets.iter().zip(types).any(|(d, t)| match t {
+            Some(t) => t.has(field),
+            None => catalog.datasets[d].fields.contains_key(field),
+        })
+    };
+    let mut created: HashSet<String> = HashSet::new();
+    let mut aliases = BTreeSet::new();
+    for command in &commands[1..] {
+        created.extend(created_columns(command));
+        for id in &command.identifiers {
+            if created.contains(id) {
+                continue;
+            }
+            if let Some(right) = catalog.field_aliases.get(id)
+                && !exists(id)
+            {
+                aliases.insert(format!("`{id}` → `{right}`"));
+            }
+            let kinds: BTreeSet<&String> =
+                types.iter().flatten().flat_map(|t| t.types(id)).collect();
+            if !kinds.is_empty()
+                && kinds.iter().all(|k| is_number(k))
+                && compared_with_string(&command.code, id)
+            {
+                let kinds: Vec<&str> = kinds.iter().map(|k| k.as_str()).collect();
+                return Err(Rejection::new(
+                    "number_quoted",
+                    format!(
+                        "`{id}` 是數字欄位（{}），比較的值不加引號，例如 `WHERE {id} == 123`。",
+                        kinds.join("、")
+                    ),
+                ));
+            }
+        }
+    }
+    if aliases.is_empty() {
+        return Ok(());
+    }
+    Err(Rejection::new(
+        "field_alias",
+        format!(
+            "這些欄位不存在，請改用右邊的名稱：{}",
+            aliases.into_iter().collect::<Vec<_>>().join("、")
+        ),
+    ))
+}
+
+/// Names a command may define: `name =`, `AS name`, and anything in a
+/// DISSECT/GROK pattern.
+fn created_columns(command: &Command) -> Vec<String> {
+    let name = command_name(&command.text);
+    match name.as_str() {
+        "DISSECT" | "GROK" => command
+            .text
+            .split(|c: char| !is_ident_char(c))
+            .filter(|w| !w.is_empty())
+            .skip(2)
+            .map(str::to_owned)
+            .collect(),
+        "EVAL" | "STATS" | "RENAME" => {
+            let code: Vec<char> = command.code.chars().collect();
+            command
+                .identifiers
+                .iter()
+                .enumerate()
+                .filter(|(i, id)| {
+                    let after_as = *i > 0 && command.identifiers[i - 1].eq_ignore_ascii_case("AS");
+                    after_as
+                        || word_positions(&code, id).any(|(_, end)| {
+                            let at = skip_spaces(&code, skip_backtick(&code, end));
+                            code.get(at) == Some(&'=') && code.get(at + 1) != Some(&'=')
+                        })
+                })
+                .map(|(_, id)| id.clone())
+                .collect()
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// Appends the row cap. A trailing `LIMIT` never raises an earlier, smaller one.
@@ -121,32 +261,9 @@ fn command_name(text: &str) -> String {
         .to_ascii_uppercase()
 }
 
-fn check_ecs_fields(commands: &[Command], catalog: &Catalog) -> Result<(), Rejection> {
-    let hits: Vec<String> = commands
-        .iter()
-        .flat_map(|c| &c.identifiers)
-        .filter_map(|id| {
-            catalog
-                .ecs_aliases
-                .get(id)
-                .map(|eve| format!("`{id}` → `{eve}`"))
-        })
-        .collect();
-    if hits.is_empty() {
-        return Ok(());
-    }
-    Err(Rejection::new(
-        "ecs_field",
-        format!(
-            "資料是 Suricata 原生 EVE 欄位，不是 ECS。請改用：{}",
-            dedup(hits).join("、")
-        ),
-    ))
-}
-
 /// Mistakes models make often, caught here with the fix instead of a generic
 /// ES parsing error.
-fn check_common_mistakes(commands: &[Command], time_field: &str) -> Result<(), Rejection> {
+fn check_common_mistakes(commands: &[Command], time_field: Option<&str>) -> Result<(), Rejection> {
     for command in commands {
         if command
             .identifiers
@@ -170,23 +287,19 @@ fn check_common_mistakes(commands: &[Command], time_field: &str) -> Result<(), R
             {
                 return Err(Rejection::new(
                     "equals_operator",
-                    "WHERE 中比較相等要用 `==`（`=` 只用於 EVAL／STATS 命名），例如 `WHERE alert.action == \"allowed\"`。",
+                    "WHERE 中比較相等要用 `==`（`=` 只用於 EVAL／STATS 命名），例如 `WHERE <欄位> == \"值\"`。",
                 ));
             }
         }
-        if compared(&code, time_field) {
+        if let Some(time_field) = time_field
+            && compared(&code, time_field)
+        {
             return Err(Rejection::new(
                 "time_in_query",
                 format!(
                     "不要在 WHERE 比較 `{time_field}`：時間範圍請用工具參數 time_range（例如 \"24h\"）或 time_from／time_to，\
                      工具會自動套用並在回覆中列出。"
                 ),
-            ));
-        }
-        if quoted_flow_id(&code) {
-            return Err(Rejection::new(
-                "flow_id_quoted",
-                "`flow_id` 是整數，不加引號：`WHERE flow_id == 1234567890123456789`。",
             ));
         }
         if let Some(pattern) =
@@ -243,27 +356,32 @@ fn compared(code: &[char], field: &str) -> bool {
     })
 }
 
-/// `flow_id == ""` or `flow_id IN (""` (string literals are emptied in `code`).
-fn quoted_flow_id(code: &[char]) -> bool {
-    word_positions(code, "flow_id").any(|(_, end)| {
-        let i = skip_spaces(code, end);
-        let rest: String = code[i..]
+fn skip_backtick(code: &[char], i: usize) -> usize {
+    i + usize::from(code.get(i) == Some(&'`'))
+}
+
+/// `field == ""`, `field IN (""` or `"" == field` (string literals are emptied
+/// in `code`).
+fn compared_with_string(code: &str, field: &str) -> bool {
+    const OPERATORS: [&str; 6] = ["==", "!=", "<=", ">=", "<", ">"];
+    let code: Vec<char> = code.chars().collect();
+    word_positions(&code, field).any(|(start, end)| {
+        let after: String = code[skip_spaces(&code, skip_backtick(&code, end))..]
             .iter()
-            .take(4)
-            .collect::<String>()
-            .to_ascii_uppercase();
-        let j = if rest.starts_with("==") || rest.starts_with("!=") {
-            skip_spaces(code, i + 2)
-        } else if rest.starts_with("IN") {
-            let k = skip_spaces(code, i + 2);
-            if code.get(k) != Some(&'(') {
-                return false;
-            }
-            skip_spaces(code, k + 1)
-        } else {
-            return false;
-        };
-        code.get(j) == Some(&'"')
+            .collect();
+        let before: String = code[..start].iter().collect();
+        let before = before.trim_end_matches('`').trim_end();
+        let right = OPERATORS
+            .iter()
+            .find_map(|op| after.strip_prefix(op))
+            .or_else(|| {
+                let word = after.get(..2)?;
+                let list = after[2..].trim_start().strip_prefix('(')?;
+                word.eq_ignore_ascii_case("IN").then_some(list)
+            });
+        let left = OPERATORS.iter().find_map(|op| before.strip_suffix(op));
+        right.is_some_and(|r| r.trim_start().starts_with('"'))
+            || left.is_some_and(|l| l.trim_end().ends_with('"'))
     })
 }
 
@@ -283,42 +401,34 @@ fn like_patterns(text: &str) -> impl Iterator<Item = String> + '_ {
         .into_iter()
 }
 
-/// Large raw fields (`drop_by_default`) and `_source` may be filtered on but
+/// `hidden_fields` and `_source` may be filtered on but
 /// never returned, renamed or parsed into new columns.
-fn check_dropped_fields(
+fn check_hidden_fields(
     commands: &[Command],
     catalog: &Catalog,
-    protocols: &[String],
+    datasets: &[String],
 ) -> Result<(), Rejection> {
-    let dropped: Vec<&str> = protocols
+    let hidden: Vec<&String> = datasets
         .iter()
-        .flat_map(|p| {
-            catalog.protocols[p]
-                .drop_by_default
-                .iter()
-                .map(String::as_str)
-        })
+        .flat_map(|d| &catalog.datasets[d].hidden_fields)
         .collect();
     for (i, command) in commands.iter().enumerate() {
         let name = command_name(&command.text);
         for id in &command.identifiers {
             if id == "_source" {
                 return Err(Rejection::new(
-                    "dropped_field",
-                    "不提供 `_source`（整份原始事件）。請用 KEEP 列出需要的欄位。",
+                    "hidden_field",
+                    "不提供 `_source`（整份原始資料）。請用 KEEP 列出需要的欄位。",
                 ));
             }
-            let hit = dropped.iter().find(|d| is_same_or_child(id, d));
+            let hit = hidden.iter().find(|h| is_same_or_child(id, h));
             if let Some(field) = hit
                 && i > 0
                 && !FILTER_ONLY.contains(&name.as_str())
             {
                 return Err(Rejection::new(
-                    "dropped_field",
-                    format!(
-                        "`{field}` 是大欄位（原始封包或內容），不提供輸出，只能在 WHERE 中當條件。\
-                         需要內容時請改查已解析的欄位。"
-                    ),
+                    "hidden_field",
+                    hidden_message(catalog, id, field),
                 ));
             }
         }
@@ -326,11 +436,13 @@ fn check_dropped_fields(
     Ok(())
 }
 
-pub fn is_same_or_child(name: &str, parent: &str) -> bool {
-    name == parent
-        || name
-            .strip_prefix(parent)
-            .is_some_and(|rest| rest.starts_with('.'))
+/// Why `id` cannot be returned, with its replacement when it is an alias.
+pub fn hidden_message(catalog: &Catalog, id: &str, hidden: &str) -> String {
+    let fix = catalog.field_aliases.get(id).map_or_else(
+        || "請改用其他欄位".to_owned(),
+        |right| format!("`{id}` 請改用 `{right}`"),
+    );
+    format!("`{hidden}` 設定為不輸出的欄位，只能在 WHERE 中當條件。{fix}。")
 }
 
 fn check_from(source: &str, catalog: &Catalog) -> Result<Vec<String>, Rejection> {
@@ -348,16 +460,16 @@ fn check_from(source: &str, catalog: &Catalog) -> Result<Vec<String>, Rejection>
     let rest = words.next().unwrap_or_default();
     // Sources end at an optional METADATA clause.
     let sources = split_keyword(rest, "METADATA").0;
-    let mut protocols = Vec::new();
+    let mut datasets = Vec::new();
     for raw in sources.split(',') {
         let name = raw.trim().trim_matches('"').trim();
-        let protocol = catalog
-            .protocols
+        let dataset = catalog
+            .datasets
             .iter()
-            .find(|(_, def)| def.index_pattern == name)
-            .map(|(p, _)| p.clone());
-        match protocol {
-            Some(p) if !protocols.contains(&p) => protocols.push(p),
+            .find(|(_, def)| def.index == name)
+            .map(|(d, _)| d.clone());
+        match dataset {
+            Some(d) if !datasets.contains(&d) => datasets.push(d),
             Some(_) => {}
             None => {
                 return Err(Rejection::new(
@@ -371,14 +483,14 @@ fn check_from(source: &str, catalog: &Catalog) -> Result<Vec<String>, Rejection>
             }
         }
     }
-    Ok(protocols)
+    Ok(datasets)
 }
 
 fn allowed_patterns(catalog: &Catalog) -> String {
     catalog
-        .protocols
+        .datasets
         .values()
-        .map(|d| d.index_pattern.as_str())
+        .map(|d| d.index.as_str())
         .collect::<Vec<_>>()
         .join("、")
 }
@@ -402,12 +514,6 @@ fn split_keyword<'a>(text: &'a str, keyword: &str) -> (&'a str, Option<&'a str>)
 
 fn is_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'.' || b == b'@'
-}
-
-fn dedup(mut items: Vec<String>) -> Vec<String> {
-    let mut seen = std::collections::HashSet::new();
-    items.retain(|i| seen.insert(i.clone()));
-    items
 }
 
 /// One top-level command.
@@ -459,7 +565,7 @@ fn lex(query: &str) -> Result<Vec<Command>, Rejection> {
             '\'' => {
                 return Err(Rejection::new(
                     "single_quote",
-                    "ES|QL 的字串要用雙引號：`WHERE alert.action == \"allowed\"`。",
+                    "ES|QL 的字串要用雙引號：`WHERE <欄位> == \"值\"`。",
                 ));
             }
             '/' if matches!(chars.get(i + 1), Some('/' | '*')) => {
@@ -538,7 +644,7 @@ mod tests {
     use super::*;
 
     fn catalog() -> Catalog {
-        Catalog::from_yaml(include_str!("../config/protocols.yaml")).unwrap()
+        Catalog::from_yaml(include_str!("../../examples/suricata/datasets.yaml")).unwrap()
     }
 
     fn ok(q: &str) -> Analysis {
@@ -573,11 +679,6 @@ mod tests {
                 "WHERE NOW() - 1 hour <= @timestamp | KEEP src_ip",
                 "time_in_query",
             ),
-            ("WHERE flow_id == \"123\" | KEEP src_ip", "flow_id_quoted"),
-            (
-                "WHERE flow_id IN (\"1\", \"2\") | KEEP src_ip",
-                "flow_id_quoted",
-            ),
             (
                 "WHERE alert.signature LIKE \"%Nmap%\" | KEEP src_ip",
                 "like_wildcard",
@@ -603,15 +704,16 @@ mod tests {
         assert_eq!(
             a,
             Analysis {
-                protocols: vec!["alert".into()],
+                datasets: vec!["alert".into()],
+                time_field: Some("@timestamp".into()),
                 has_stats: true
             }
         );
         let a = ok("from http-rollover-*, alert-rollover-* metadata _index | KEEP src_ip, _index");
-        assert_eq!(a.protocols, vec!["http", "alert"]);
+        assert_eq!(a.datasets, vec!["http", "alert"]);
         assert!(!a.has_stats);
         assert_eq!(
-            ok(r#"FROM "sip-rollover-*" | KEEP src_ip"#).protocols,
+            ok(r#"FROM "sip-rollover-*" | KEEP src_ip"#).datasets,
             vec!["sip"]
         );
     }
@@ -707,7 +809,7 @@ mod tests {
             "FROM http-rollover-* | KEEP `http.http_response_body`",
             "FROM alert-rollover-* METADATA _source | KEEP _source",
         ] {
-            assert_eq!(rule(q), "dropped_field", "{q}");
+            assert_eq!(rule(q), "hidden_field", "{q}");
         }
         // payload is an alert field: not dropped for http-only queries.
         ok("FROM http-rollover-* | KEEP src_ip, http.url");
@@ -731,21 +833,116 @@ mod tests {
     }
 
     #[test]
-    fn rejects_ecs_field_names_with_suggestions() {
+    fn hidden_aliases_still_name_the_replacement() {
         let r = analyze(
-            "FROM alert-rollover-* | WHERE source.ip == \"10.0.0.1\" | KEEP `source.ip`, destination.ip",
+            "FROM alert-rollover-* | STATS c = COUNT(*) BY rule.name",
             &catalog(),
         )
         .unwrap_err();
-        assert_eq!(r.rule, "ecs_field");
-        assert!(r.message.contains("`source.ip` → `src_ip`"));
-        assert!(r.message.contains("`destination.ip` → `dest_ip`"));
+        assert_eq!(r.rule, "hidden_field");
+        assert!(r.message.contains("`alert.signature`"), "{}", r.message);
+    }
+
+    fn types(fields: &[(&str, &str)]) -> Option<Arc<TypeMap>> {
+        let fields: serde_json::Map<String, serde_json::Value> = fields
+            .iter()
+            .map(|(name, kind)| ((*name).to_owned(), serde_json::json!({ *kind: {} })))
+            .collect();
+        let caps = serde_json::json!({ "indices": ["i"], "fields": fields });
+        Some(Arc::new(TypeMap::new(
+            &serde_json::from_value(caps).unwrap(),
+        )))
+    }
+
+    fn fields_rule(query: &str, types: &[Option<Arc<TypeMap>>]) -> Option<Rejection> {
+        check_fields(query, &catalog(), &ok(query), types).err()
+    }
+
+    #[test]
+    fn aliases_are_rejected_unless_the_field_exists() {
+        let q = "FROM alert-rollover-* | WHERE source.ip == \"10.0.0.1\" | KEEP `source.ip`, destination.ip";
+        for known in [None, types(&[("src_ip", "ip")])] {
+            let r = fields_rule(q, &[known]).unwrap();
+            assert_eq!(r.rule, "field_alias");
+            assert!(r.message.contains("`source.ip` → `src_ip`"));
+            assert!(r.message.contains("`destination.ip` → `dest_ip`"));
+            assert_eq!(r.message.matches("source.ip").count(), 1, "{}", r.message);
+        }
+        let real = types(&[("source.ip", "ip"), ("destination.ip", "ip")]);
+        assert_eq!(fields_rule(q, &[real]), None);
+        let two = "FROM alert-rollover-*, http-rollover-* | KEEP source.ip";
         assert_eq!(
-            r.message.matches("source.ip").count(),
-            1,
-            "deduplicated: {}",
+            fields_rule(two, &[types(&[]), types(&[("source.ip", "ip")])]),
+            None
+        );
+        let created = "FROM alert-rollover-* | EVAL event.action = \"x\" | KEEP event.action";
+        assert_eq!(fields_rule(created, &[types(&[])]), None);
+    }
+
+    #[test]
+    fn numbers_compared_with_strings_are_rejected_by_type() {
+        let known = || {
+            types(&[
+                ("flow_id", "long"),
+                ("ratio", "double"),
+                ("code", "keyword"),
+            ])
+        };
+        for condition in [
+            "flow_id == \"123\"",
+            "flow_id != \"123\"",
+            "`flow_id` IN (\"1\", \"2\")",
+            "ratio >= \"0.5\"",
+            "\"123\" == flow_id",
+            "code == \"x\" AND flow_id==\"1\"",
+        ] {
+            let q = format!("FROM alert-rollover-* | WHERE {condition} | KEEP code");
+            let r = fields_rule(&q, &[known()]).unwrap_or_else(|| panic!("{q}"));
+            assert_eq!(r.rule, "number_quoted", "{q}");
+            assert_eq!(fields_rule(&q, &[None]), None, "{q}");
+        }
+        for q in [
+            "WHERE flow_id == 123 AND code == \"1\" | KEEP code",
+            "WHERE code IN (\"1\") | KEEP flow_id",
+            "EVAL flow_id = TO_STRING(flow_id) | WHERE flow_id == \"1\" | KEEP code",
+            "RENAME code AS ratio | WHERE ratio == \"1\" | KEEP ratio",
+            "GROK code \"%{WORD:ratio}\" | WHERE ratio == \"1\" | KEEP ratio",
+        ] {
+            let q = format!("FROM alert-rollover-* | {q}");
+            assert_eq!(fields_rule(&q, &[known()]), None, "{q}");
+        }
+        let q = "FROM alert-rollover-*, http-rollover-* | WHERE code == \"1\" | KEEP code";
+        let mixed = [types(&[("code", "long")]), types(&[("code", "keyword")])];
+        assert_eq!(fields_rule(q, &mixed), None);
+    }
+
+    #[test]
+    fn datasets_in_one_query_must_share_the_time_field() {
+        let orders =
+            Catalog::from_yaml(include_str!("../../examples/orders/datasets.yaml")).unwrap();
+        for q in [
+            "FROM orders-*, shipments-* | STATS c = COUNT(*)",
+            "FROM orders-*, products | STATS c = COUNT(*)",
+        ] {
+            let r = analyze(q, &orders).unwrap_err();
+            assert_eq!(r.rule, "time_field_mismatch");
+            assert!(r.message.contains("orders（ordered_at）"), "{}", r.message);
+        }
+        let a = analyze("FROM products | KEEP sku", &orders).unwrap();
+        assert_eq!(a.time_field, None);
+        let r = analyze("FROM orders-*", &orders).unwrap_err();
+        assert!(
+            r.message
+                .contains("KEEP ordered_at, status, customer.email"),
+            "{}",
             r.message
         );
+        // ordinary fields stay comparable when the dataset has another time field
+        let r = analyze(
+            "FROM shipments-* | WHERE shipped_at > NOW() | KEEP sku",
+            &orders,
+        );
+        assert_eq!(r.unwrap_err().rule, "time_in_query");
     }
 
     #[test]

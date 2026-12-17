@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the test image, starts Elasticsearch 9.4.2 and runs tests/e2e.rs against it.
+# Builds the test image, starts Elasticsearch 9.4.2 and runs tests/e2e_*.rs against it.
 # Never point this at a real cluster: the test deletes and recreates indices.
 set -euo pipefail
 cd "$(dirname "$0")/.."

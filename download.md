@@ -38,7 +38,7 @@ scripts/download.sh clients bin     # 只更新指定群組，SHA256SUMS、MANIF
 | `packages/images/*.tar.gz` | `docker save` 的映像 |
 | `packages/bin/` | opencode 執行檔 |
 | `packages/repo/elastic-stack-mcp.bundle` | git repo（含歷史） |
-| `packages/skills/*.zip` | 每個 Skill（含 pipeline）一個 zip，可匯入 Open WebUI |
+| `packages/skills/*.zip` | 每個 Skill（含 `examples/` 的 pipeline）一個 zip，可匯入 Open WebUI |
 | `packages/verify-offline.sh` | 離線驗證腳本 |
 | `packages/MANIFEST` | 每個檔案的大小（bytes）；每個映像的 tag、image id、repo digest（本機建置的 `es-mcp:*` 沒有 repo digest，記為 `-`） |
 | `packages/SHA256SUMS` | 所有檔案（含 MANIFEST）的 sha256 |
@@ -51,7 +51,8 @@ scripts/download.sh clients bin     # 只更新指定群組，SHA256SUMS、MANIF
 ### 驗證
 
 ```bash
-./verify-offline.sh --packages . --es-url https://<es-host>:9200 --api-key-file ~/.config/es-mcp/es-api-key \
+./verify-offline.sh --packages . --datasets ~/.config/es-mcp/datasets.yaml \
+  --es-url https://<es-host>:9200 --api-key-file ~/.config/es-mcp/es-api-key \
   [--ca ~/.config/es-mcp/ca.crt] \
   [--mcp-url https://<es-mcp-host> --mcp-token-file <token 檔> [--mcp-ca <CA>]] \
   [--llm-url http://<vllm-host>:8000/v1 --llm-model qwen4 [--llm-key-file <key 檔>]]
@@ -64,8 +65,8 @@ scripts/download.sh clients bin     # 只更新指定群組，SHA256SUMS、MANIF
 | 1 校驗碼 | `sha256sum -c SHA256SUMS` 全部通過 |
 | 2 映像 | MANIFEST 中每個 tag 都已載入，image id 相同 |
 | 3 ES 認證 | 以 API key 呼叫 `/_security/_authenticate` 成功。有 `--ca`：用該 CA 驗證憑證，且不帶 CA 時 TLS 驗證失敗。沒有 `--ca`：不驗證憑證，結果標示「未驗證 ES 憑證」 |
-| 4 權限 | `_has_privileges`：5 個 rollover pattern 只有 `read`、`view_index_metadata`；`.kibana*`、`.security*`、`logs-*`、`*` 等沒有 `read`；沒有 cluster 權限。不寫入任何資料 |
-| 5 stdio | `docker run -i --rm es-mcp:dev`：initialize、tools/list（5 個工具）、`get_field_catalog` 有欄位，stdout 只有 JSON-RPC |
+| 4 權限與資料集 | `_has_privileges`：`datasets.yaml` 的索引只有 `read`、`view_index_metadata`；`.kibana*`、`.security*`、`logs-*`、`*` 等沒有 `read`；沒有 cluster 權限。每個資料集的索引存在且有資料，`time_field` 是 date；設定中的欄位不存在時只警告。不寫入任何資料 |
+| 5 stdio | `docker run -i --rm es-mcp:dev`：initialize、tools/list 與 `datasets.yaml` 相符、`get_field_catalog` 有欄位，stdout 只有 JSON-RPC |
 | 6 HTTP | `/healthz` 回 `ok`，帶 Bearer 的 tools/list 成功 |
 | 7 模型 | `/v1/models` 有該模型且 `max_model_len` ≥ 65536；模型以 `tool_calls` 呼叫 `get_field_catalog`，參數符合 es-mcp 的 schema（沿用 5 或 6 的 tools/list，都沒執行時自動加 5） |
 

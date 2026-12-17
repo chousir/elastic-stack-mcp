@@ -1,4 +1,4 @@
-//! Startup configuration (environment plus `protocols.yaml`), validated once so a bad
+//! Startup configuration (environment plus `datasets.yaml`), validated once so a bad
 //! ConfigMap or Secret fails the Pod at startup.
 
 use std::{
@@ -11,8 +11,6 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
-
-use rmcp::schemars::{self, JsonSchema};
 
 use crate::{
     auth::{TokenStore, is_client_name},
@@ -68,49 +66,106 @@ impl std::fmt::Debug for EsConfig {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Catalog {
-    pub time_field: String,
+    /// Server instructions written by the user; fixed rules are always appended.
+    #[serde(default)]
+    pub instructions: Option<String>,
     #[serde(default)]
     pub limits: Limits,
-    pub protocols: BTreeMap<String, ProtocolDef>,
-    /// ECS field name → native EVE field name.
+    pub datasets: BTreeMap<String, DatasetDef>,
+    /// Correlation keys shared by datasets whose field names may differ.
     #[serde(default)]
-    pub ecs_aliases: BTreeMap<String, String>,
-    /// Fields `pivot_entity_summary` matches per entity type (ip, domain, email, sid).
+    pub keys: BTreeMap<String, KeyDef>,
+    /// Commonly guessed field name → the name to use instead.
     #[serde(default)]
-    pub entity_fields: BTreeMap<EntityType, Vec<String>>,
+    pub field_aliases: BTreeMap<String, String>,
 }
 
-/// Entity kinds `pivot_entity_summary` can look up.
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Hash,
-    Deserialize,
-    serde::Serialize,
-    JsonSchema,
-)]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DatasetDef {
+    pub index: String,
+    #[serde(default)]
+    pub description: String,
+    /// Date field for the time window; `None` for data without one.
+    #[serde(default)]
+    pub time_field: Option<String>,
+    /// Field name → description. Fields not listed can still be queried.
+    #[serde(default)]
+    pub fields: BTreeMap<String, Option<String>>,
+    /// Usable in `WHERE` only, never returned.
+    #[serde(default)]
+    pub hidden_fields: Vec<String>,
+    /// Shown per record by `correlate_by_key`.
+    #[serde(default)]
+    pub summary_fields: Vec<String>,
+    /// Fields whose top values `summarize_by_key` reports (at most 2).
+    #[serde(default)]
+    pub top_fields: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeyDef {
+    #[serde(default)]
+    pub description: String,
+    #[serde(rename = "type")]
+    pub kind: KeyType,
+    /// Dataset name → the fields holding this key.
+    pub fields: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub normalize: Option<Normalize>,
+    /// Other spellings of the same value, e.g. `<{value}>`.
+    #[serde(default)]
+    pub variants: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum EntityType {
+pub enum KeyType {
     Ip,
-    Domain,
-    Email,
-    Sid,
+    Keyword,
+    Number,
 }
 
-impl EntityType {
+impl KeyType {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Ip => "ip",
-            Self::Domain => "domain",
-            Self::Email => "email",
-            Self::Sid => "sid",
+            Self::Keyword => "keyword",
+            Self::Number => "number",
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Normalize {
+    /// Lowercase, without a trailing dot.
+    Domain,
+}
+
+impl DatasetDef {
+    /// The user's description of `field`, if one was written.
+    pub fn field_description(&self, field: &str) -> Option<&str> {
+        self.fields
+            .get(field)?
+            .as_deref()
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+    }
+
+    pub fn hides(&self, field: &str) -> bool {
+        self.hidden_fields
+            .iter()
+            .any(|h| is_same_or_child(field, h))
+    }
+}
+
+pub fn is_same_or_child(name: &str, parent: &str) -> bool {
+    name == parent
+        || name
+            .strip_prefix(parent)
+            .is_some_and(|rest| rest.starts_with('.'))
 }
 
 /// Query budgets.
@@ -158,150 +213,335 @@ impl Default for Limits {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ProtocolDef {
-    pub index_pattern: String,
-    pub event_types: Vec<String>,
-    pub correlation_keys: Vec<String>,
-    #[serde(default)]
-    pub drop_by_default: Vec<String>,
-    /// Protocol-specific fields shown per event by `correlate_by_flow`.
-    #[serde(default)]
-    pub summary_fields: Vec<String>,
-    /// Fields whose top values `pivot_entity_summary` reports (at most 2).
-    #[serde(default)]
-    pub top_fields: Vec<String>,
-}
-
 impl Catalog {
     pub fn from_yaml(text: &str) -> Result<Self> {
-        let catalog: Catalog = serde_yaml_ng::from_str(text).context("parsing protocols.yaml")?;
-        catalog.validate()?;
+        // `Value` refuses duplicate keys, which a map would silently overwrite.
+        serde_yaml_ng::from_str::<serde_yaml_ng::Value>(text).context("datasets.yaml 格式錯誤")?;
+        let catalog: Catalog = serde_yaml_ng::from_str(text).context("datasets.yaml 格式錯誤")?;
+        catalog
+            .validate()
+            .map_err(|problem| problem.locate(text))
+            .context("datasets.yaml 內容錯誤")?;
         Ok(catalog)
     }
 
     pub fn load(path: &Path) -> Result<Self> {
-        let text =
-            std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        let text = std::fs::read_to_string(path).with_context(|| {
+            format!(
+                "讀不到 {}：映像不內建資料集設定，請掛載 datasets.yaml（範例在 repo 的 examples/，\
+                 草稿可用 es-mcp init-dataset 產生）",
+                path.display()
+            )
+        })?;
         Self::from_yaml(&text).with_context(|| format!("in {}", path.display()))
     }
 
-    fn validate(&self) -> Result<()> {
-        ensure!(
-            !self.time_field.trim().is_empty(),
-            "time_field must not be empty"
-        );
-        ensure!(
-            !self.protocols.is_empty(),
-            "at least one protocol is required"
-        );
-        for (ecs, eve) in &self.ecs_aliases {
-            ensure!(
-                ecs != eve,
-                "ecs_aliases: {ecs} maps to itself and would block a real field"
-            );
-        }
-        let l = &self.limits;
-        ensure!(
-            l.raw_max_window.0 <= l.stats_max_window.0,
-            "limits: raw_max_window must not exceed stats_max_window"
-        );
-        ensure!(
-            l.default_raw_window.0 <= l.raw_max_window.0,
-            "limits: default_raw_window must not exceed raw_max_window"
-        );
-        ensure!(
-            l.default_stats_window.0 <= l.stats_max_window.0,
-            "limits: default_stats_window must not exceed stats_max_window"
-        );
-        ensure!(
-            (1..=200).contains(&l.max_columns),
-            "limits: max_columns must be 1..=200"
-        );
-        ensure!(
-            (2_000..=1_000_000).contains(&l.max_output_chars),
-            "limits: max_output_chars must be 2000..=1000000"
-        );
-        ensure!(
-            (1..=l.max_rows).contains(&l.default_rows) && l.max_rows <= 10_000,
-            "limits: need 1 <= default_rows <= max_rows <= 10000"
-        );
-        ensure!(
-            l.cell_max_chars >= 16,
-            "limits: cell_max_chars must be at least 16"
-        );
-        ensure!(
-            l.max_concurrent_queries >= 1,
-            "limits: max_concurrent_queries must be at least 1"
-        );
-        ensure!(
-            (1..=120).contains(&l.query_timeout_secs),
-            "limits: query_timeout_secs must be 1..=120"
-        );
-        for (name, def) in &self.protocols {
-            ensure!(
-                is_ident(name),
-                "protocol name {name:?} must be lowercase letters, digits or '_'"
-            );
-            ensure!(
-                is_index_pattern(&def.index_pattern),
-                "protocol {name}: index_pattern {:?} must be one local pattern such as \
-                 alert-rollover-* (lowercase letters, digits, '-', '_', '.', a trailing '*'; \
-                 no ',', ':' or leading '.', '-', '*')",
-                def.index_pattern
-            );
-            ensure!(
-                !def.event_types.is_empty(),
-                "protocol {name}: event_types is empty"
-            );
-            ensure!(
-                def.top_fields.len() <= 2,
-                "protocol {name}: at most 2 top_fields (each one is a query per pivot)"
-            );
-            for field in def
-                .summary_fields
-                .iter()
-                .chain(&def.top_fields)
-                .chain(&def.correlation_keys)
-                .chain(&def.drop_by_default)
-            {
-                ensure!(
-                    is_field_name(field),
-                    "protocol {name}: bad field name {field:?}"
-                );
+    /// Reads `datasets.yaml` from `ES_MCP_CONFIG_DIR`.
+    pub fn from_env() -> Result<Self> {
+        let dir = PathBuf::from(env_or("ES_MCP_CONFIG_DIR", DEFAULT_CONFIG_DIR));
+        Self::load(&dir.join("datasets.yaml"))
+    }
+
+    fn validate(&self) -> Result<(), Problem> {
+        check(!self.datasets.is_empty(), &["datasets"], || {
+            "至少要有一個資料集".into()
+        })?;
+        self.limits
+            .validate()
+            .map_err(|(field, message)| Problem::new(&["limits", field], message))?;
+        let mut indices: BTreeMap<&str, &str> = BTreeMap::new();
+        for (name, def) in &self.datasets {
+            def.validate(name)?;
+            if let Some(other) = indices.insert(&def.index, name) {
+                return Err(Problem::new(
+                    &["datasets", name, "index"],
+                    format!("索引 {:?} 已由資料集 {other} 使用", def.index),
+                ));
             }
         }
-        for (kind, fields) in &self.entity_fields {
-            ensure!(!fields.is_empty(), "entity_fields.{}: empty", kind.as_str());
-            for field in fields {
-                ensure!(
-                    is_field_name(field),
-                    "entity_fields.{}: bad field name {field:?}",
-                    kind.as_str()
-                );
+        for (name, key) in &self.keys {
+            self.validate_key(name, key)?;
+        }
+        for (wrong, right) in &self.field_aliases {
+            let path = ["field_aliases", wrong.as_str()];
+            check(wrong != right, &path, || {
+                "左右相同，會擋掉正確的欄位".into()
+            })?;
+            for field in [wrong, right] {
+                check_field(field, &path)?;
             }
         }
-        ensure!(
-            is_field_name(&self.time_field),
-            "time_field {:?} is not a field name",
-            self.time_field
-        );
         Ok(())
     }
 
-    /// Comma-separated list of valid protocol names, for error messages.
-    pub fn protocol_names(&self) -> String {
-        self.protocols
-            .keys()
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(", ")
+    fn validate_key(&self, name: &str, key: &KeyDef) -> Result<(), Problem> {
+        check_name(name, &["keys", name])?;
+        check(!key.fields.is_empty(), &["keys", name, "fields"], || {
+            "至少要對應一個資料集".into()
+        })?;
+        for (dataset, fields) in &key.fields {
+            let path = ["keys", name, "fields", dataset.as_str()];
+            let Some(def) = self.datasets.get(dataset) else {
+                return Err(Problem::new(
+                    &path,
+                    format!("沒有資料集 {dataset:?}，可用的是：{}", self.dataset_names()),
+                ));
+            };
+            check(!fields.is_empty(), &path, || "沒有列出欄位".into())?;
+            for field in fields {
+                check_field(field, &path)?;
+                check(!def.hides(field), &path, || {
+                    format!("{field} 是 hidden_fields，不能當關聯鍵（會顯示命中的值）")
+                })?;
+            }
+        }
+        check(
+            key.kind == KeyType::Keyword || (key.normalize.is_none() && key.variants.is_empty()),
+            &["keys", name],
+            || "normalize 與 variants 只能用在 type: keyword".into(),
+        )?;
+        for variant in &key.variants {
+            check(
+                variant.matches(VARIANT_VALUE).count() == 1 && variant != VARIANT_VALUE,
+                &["keys", name, "variants"],
+                || format!("{variant:?} 要剛好包含一個 {VARIANT_VALUE} 與其他字元"),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Comma-separated list of valid dataset names, for error messages.
+    pub fn dataset_names(&self) -> String {
+        join(self.datasets.keys())
+    }
+
+    pub fn key_names(&self) -> String {
+        join(self.keys.keys())
+    }
+
+    /// Pairs of datasets whose index patterns can match the same index, so
+    /// `hidden_fields` of one can be read through the other.
+    pub fn overlapping(&self) -> Vec<(&str, &str)> {
+        let covers = |a: &str, b: &str| {
+            a.strip_suffix('*')
+                .is_some_and(|prefix| b.trim_end_matches('*').starts_with(prefix))
+        };
+        let defs: Vec<_> = self.datasets.iter().collect();
+        let mut found = Vec::new();
+        for (i, (a, x)) in defs.iter().enumerate() {
+            for (b, y) in &defs[i + 1..] {
+                if covers(&x.index, &y.index) || covers(&y.index, &x.index) {
+                    found.push((a.as_str(), b.as_str()));
+                }
+            }
+        }
+        found
+    }
+
+    /// Up to `n` configured, visible field names of a dataset, for examples.
+    pub fn example_fields(&self, dataset: &str, n: usize) -> Vec<&str> {
+        let Some(def) = self.datasets.get(dataset) else {
+            return Vec::new();
+        };
+        let keyed = self.keys.values().filter_map(|k| k.fields.get(dataset));
+        let mut found: Vec<&str> = Vec::new();
+        for field in def
+            .top_fields
+            .iter()
+            .chain(&def.summary_fields)
+            .chain(def.fields.keys())
+            .chain(keyed.flatten())
+        {
+            let usable = !def.hides(field) && def.time_field.as_ref() != Some(field);
+            if found.len() < n && usable && !found.contains(&field.as_str()) {
+                found.push(field);
+            }
+        }
+        found
     }
 }
 
+/// Placeholder for the value inside `variants`.
+pub const VARIANT_VALUE: &str = "{value}";
+
+fn join<'a>(names: impl Iterator<Item = &'a String>) -> String {
+    names.cloned().collect::<Vec<_>>().join(", ")
+}
+
+impl DatasetDef {
+    fn validate(&self, name: &str) -> Result<(), Problem> {
+        check_name(name, &["datasets", name])?;
+        check(
+            is_index_pattern(&self.index),
+            &["datasets", name, "index"],
+            || {
+                format!(
+                    "{:?} 必須是單一本地 pattern，例如 logs-app-*（小寫英數字與 - _ .，結尾可加 *；\
+                     不可有 , :，不可以 . - _ * 開頭）",
+                    self.index
+                )
+            },
+        )?;
+        check(
+            self.top_fields.len() <= 2,
+            &["datasets", name, "top_fields"],
+            || "最多 2 個（每個欄位都會多一次查詢）".into(),
+        )?;
+        for (list, fields) in [
+            ("time_field", self.time_field.as_slice()),
+            ("hidden_fields", &self.hidden_fields),
+            ("summary_fields", &self.summary_fields),
+            ("top_fields", &self.top_fields),
+        ] {
+            let path = ["datasets", name, list];
+            for field in fields {
+                check_field(field, &path)?;
+                check(list == "hidden_fields" || !self.hides(field), &path, || {
+                    format!("{field} 是 hidden_fields，不能輸出")
+                })?;
+            }
+        }
+        for field in self.fields.keys() {
+            check_field(field, &["datasets", name, "fields", field])?;
+        }
+        Ok(())
+    }
+}
+
+impl Limits {
+    fn validate(&self) -> Result<(), (&'static str, &'static str)> {
+        for (ok, field, message) in [
+            (
+                self.raw_max_window.0 <= self.stats_max_window.0,
+                "raw_max_window",
+                "不可大於 stats_max_window",
+            ),
+            (
+                self.default_raw_window.0 <= self.raw_max_window.0,
+                "default_raw_window",
+                "不可大於 raw_max_window",
+            ),
+            (
+                self.default_stats_window.0 <= self.stats_max_window.0,
+                "default_stats_window",
+                "不可大於 stats_max_window",
+            ),
+            (
+                (1..=200).contains(&self.max_columns),
+                "max_columns",
+                "必須是 1～200",
+            ),
+            (
+                (2_000..=1_000_000).contains(&self.max_output_chars),
+                "max_output_chars",
+                "必須是 2000～1000000",
+            ),
+            (
+                (1..=10_000).contains(&self.max_rows),
+                "max_rows",
+                "必須是 1～10000",
+            ),
+            (
+                (1..=self.max_rows).contains(&self.default_rows),
+                "default_rows",
+                "必須是 1～max_rows",
+            ),
+            (self.cell_max_chars >= 16, "cell_max_chars", "至少 16"),
+            (
+                self.max_concurrent_queries >= 1,
+                "max_concurrent_queries",
+                "至少 1",
+            ),
+            (
+                (1..=120).contains(&self.query_timeout_secs),
+                "query_timeout_secs",
+                "必須是 1～120",
+            ),
+        ] {
+            if !ok {
+                return Err((field, message));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A rule violation and the YAML path it is about.
+struct Problem {
+    path: Vec<String>,
+    message: String,
+}
+
+impl Problem {
+    fn new(path: &[&str], message: impl Into<String>) -> Self {
+        Self {
+            path: path.iter().map(|s| (*s).to_owned()).collect(),
+            message: message.into(),
+        }
+    }
+
+    fn locate(self, text: &str) -> anyhow::Error {
+        let at = line_of(text, &self.path).map_or(String::new(), |n| format!("第 {n} 行，"));
+        anyhow::anyhow!("{at}{}：{}", self.path.join("."), self.message)
+    }
+}
+
+fn check(ok: bool, path: &[&str], message: impl FnOnce() -> String) -> Result<(), Problem> {
+    if ok {
+        Ok(())
+    } else {
+        Err(Problem::new(path, message()))
+    }
+}
+
+fn check_name(name: &str, path: &[&str]) -> Result<(), Problem> {
+    check(is_ident(name), path, || {
+        format!("名稱 {name:?} 只能用小寫英數字與 _")
+    })
+}
+
+fn check_field(field: &str, path: &[&str]) -> Result<(), Problem> {
+    check(is_field_name(field), path, || {
+        format!("欄位名稱 {field:?} 只能包含英數字與 _ . @ -，最長 128 字元")
+    })
+}
+
+/// Line (from 1) of the block-style mapping key at `path`, or of its deepest
+/// ancestor that has a line of its own (flow style, list items).
+fn line_of(text: &str, path: &[String]) -> Option<usize> {
+    let lines: Vec<(usize, usize, &str)> = text
+        .lines()
+        .enumerate()
+        .map(|(i, l)| (i + 1, l.len() - l.trim_start().len(), l.trim()))
+        .filter(|(_, _, l)| !l.is_empty() && !l.starts_with('#'))
+        .collect();
+    let mut found = None;
+    let mut rest = &lines[..];
+    let mut parent: Option<usize> = None;
+    for segment in path {
+        let Some(&(_, level, _)) = rest.first() else {
+            break;
+        };
+        if parent.is_some_and(|p| level <= p) {
+            break;
+        }
+        let hit = rest
+            .iter()
+            .take_while(|(_, indent, _)| *indent >= level)
+            .position(|(_, indent, line)| {
+                let key = line.split_once(':').map_or("", |(k, _)| k.trim());
+                *indent == level && key.trim_matches(['"', '\'']) == segment
+            });
+        let Some(at) = hit else { break };
+        found = Some(rest[at].0);
+        rest = &rest[at + 1..];
+        parent = Some(level);
+    }
+    found
+}
+
 /// One local index pattern: no lists, remote clusters, exclusions or hidden indices.
-fn is_index_pattern(s: &str) -> bool {
+pub fn is_index_pattern(s: &str) -> bool {
     let body = s.strip_suffix('*').unwrap_or(s);
     body.len() >= 2
         && !body.starts_with(['.', '-', '_', '+'])
@@ -318,7 +558,7 @@ pub fn is_field_name(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"_.@-".contains(&b))
 }
 
-fn is_ident(s: &str) -> bool {
+pub fn is_ident(s: &str) -> bool {
     !s.is_empty()
         && s.bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
@@ -333,10 +573,19 @@ impl AppConfig {
             other => bail!("ES_MCP_TRANSPORT must be http or stdio, got {other:?}"),
         };
 
-        let config_dir = PathBuf::from(env_or("ES_MCP_CONFIG_DIR", DEFAULT_CONFIG_DIR));
-        let catalog = Catalog::load(&config_dir.join("protocols.yaml"))?;
+        let catalog = Catalog::from_env()?;
+        let es = EsConfig::from_env()?;
+        Ok(Self {
+            transport,
+            es,
+            catalog,
+        })
+    }
+}
 
-        let es = EsConfig {
+impl EsConfig {
+    pub fn from_env() -> Result<Self> {
+        let es = Self {
             url: required_env("ES_URL")?.trim_end_matches('/').to_owned(),
             api_key: read_api_key()?,
             ca_cert_pem: read_ca_cert(std::env::var_os("ES_CA_CERT"))?,
@@ -350,12 +599,10 @@ impl AppConfig {
             ),
         };
         check_es_url(&es.url, env_flag("ES_MCP_ALLOW_INSECURE_HTTP"))?;
-
-        Ok(Self {
-            transport,
-            es,
-            catalog,
-        })
+        if es.ca_cert_pem.is_none() {
+            tracing::warn!("ES_CA_CERT is not set: the Elasticsearch certificate is NOT verified");
+        }
+        Ok(es)
     }
 }
 
@@ -458,31 +705,40 @@ fn parse_list(s: &str) -> Vec<String> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn bundled_protocols_yaml_is_valid() {
-        let text = include_str!("../config/protocols.yaml");
-        let catalog = Catalog::from_yaml(text).unwrap();
-        assert_eq!(catalog.protocol_names(), "alert, http, ike, mail, sip");
-        assert_eq!(catalog.protocols["alert"].index_pattern, "alert-rollover-*");
+    const MINIMAL: &str = "datasets:\n  fw:\n    index: \"fw-logs-*\"\n";
+
+    fn error(yaml: &str) -> String {
+        format!("{:#}", Catalog::from_yaml(yaml).unwrap_err())
     }
 
     #[test]
-    fn rejects_unsafe_index_patterns() {
-        let yaml = r#"
-time_field: "@timestamp"
-protocols:
-  alert:
-    index_pattern: "*"
-    event_types: [alert]
-    correlation_keys: []
-"#;
-        let err = Catalog::from_yaml(yaml).unwrap_err().to_string();
-        assert!(err.contains("index_pattern"), "{err}");
-        for ok in [
-            "alert-rollover-*",
-            "suricata-alert-*",
-            "logs-suricata.alert-default",
-        ] {
+    fn every_example_is_valid() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../examples");
+        let mut seen = Vec::new();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                let catalog =
+                    Catalog::load(&path.join("datasets.yaml")).unwrap_or_else(|e| panic!("{e:#}"));
+                assert!(catalog.overlapping().is_empty(), "{}", path.display());
+                seen.push(path.file_name().unwrap().to_str().unwrap().to_owned());
+            }
+        }
+        seen.sort();
+        assert_eq!(seen, ["orders", "suricata"]);
+    }
+
+    #[test]
+    fn only_the_index_is_required() {
+        let catalog = Catalog::from_yaml(MINIMAL).unwrap();
+        assert_eq!(catalog.limits.max_rows, 500);
+        assert!(catalog.datasets["fw"].time_field.is_none());
+        assert!(catalog.example_fields("fw", 3).is_empty());
+    }
+
+    #[test]
+    fn index_patterns_are_restricted() {
+        for ok in ["alert-rollover-*", "logs-app.web-default", "products"] {
             assert!(is_index_pattern(ok), "{ok}");
         }
         for bad in [
@@ -497,6 +753,148 @@ protocols:
         ] {
             assert!(!is_index_pattern(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn errors_name_the_line_and_path() {
+        let base = r#"# comment
+instructions: |
+  datasets:
+    fw: not a dataset
+
+datasets:
+  fw:
+    index: "fw-logs-*"
+    time_field: "@timestamp"
+    fields:
+      "src.address": 來源 IP
+    hidden_fields: [raw]
+    summary_fields: [action]
+    top_fields: [action]
+  orders:
+    index: "orders-*"
+keys:
+  ip:
+    type: ip
+    fields:
+      fw: [src.address]
+  sku: { type: keyword, fields: { orders: [sku] } }
+limits:
+  max_rows: 500
+"#;
+        Catalog::from_yaml(base).unwrap();
+        for (from, to, expected) in [
+            ("\"fw-logs-*\"", "\"*\"", "第 8 行，datasets.fw.index"),
+            (
+                "\"orders-*\"",
+                "\"fw-logs-*\"",
+                "第 16 行，datasets.orders.index",
+            ),
+            (
+                "  orders:\n",
+                "  Orders:\n",
+                "第 15 行，datasets.Orders：名稱",
+            ),
+            (
+                "\"src.address\"",
+                "\"src address\"",
+                "第 11 行，datasets.fw.fields.src address",
+            ),
+            (
+                "top_fields: [action]",
+                "top_fields: [a, b, c]",
+                "第 14 行，datasets.fw.top_fields：最多 2 個",
+            ),
+            (
+                "summary_fields: [action]",
+                "summary_fields: [raw.x]",
+                "第 13 行，datasets.fw.summary_fields：raw.x 是 hidden_fields",
+            ),
+            (
+                "fw: [src.address]",
+                "web: [src.address]",
+                "第 21 行，keys.ip.fields.web：沒有資料集 \"web\"，可用的是：fw, orders",
+            ),
+            (
+                "fw: [src.address]",
+                "fw: [raw]",
+                "第 21 行，keys.ip.fields.fw：raw 是 hidden_fields",
+            ),
+            (
+                "{ orders: [sku] }",
+                "{ nope: [sku] }",
+                "第 22 行，keys.sku.fields.nope",
+            ),
+            (
+                "type: ip\n",
+                "type: ip\n    normalize: domain\n",
+                "第 18 行，keys.ip：normalize",
+            ),
+            ("max_rows: 500", "max_rows: 0", "第 24 行，limits.max_rows"),
+            (
+                "max_rows: 500",
+                "raw_max_window: 30d",
+                "第 24 行，limits.raw_max_window",
+            ),
+        ] {
+            assert!(base.contains(from), "{from}");
+            let message = error(&base.replacen(from, to, 1));
+            assert!(message.contains(expected), "{expected}: {message}");
+        }
+    }
+
+    #[test]
+    fn unknown_and_duplicate_keys_are_rejected_with_a_line() {
+        for (yaml, expected) in [
+            (format!("{MINIMAL}extra: {{}}\n"), "unknown field `extra`"),
+            (
+                format!("{MINIMAL}    event_types: [x]\n"),
+                "unknown field `event_types`",
+            ),
+            (
+                format!("{MINIMAL}keys:\n  a: {{ type: date, fields: {{ fw: [x] }} }}\n"),
+                "unknown variant `date`",
+            ),
+            (
+                format!("{MINIMAL}  fw:\n    index: \"other-*\"\n"),
+                "duplicate",
+            ),
+        ] {
+            let message = error(&yaml);
+            assert!(message.contains(expected), "{expected}: {message}");
+            assert!(message.contains(" line "), "{message}");
+        }
+        assert!(error("datasets: {}").contains("至少要有一個資料集"));
+    }
+
+    #[test]
+    fn variants_and_aliases_are_checked() {
+        let key = |variant: &str| {
+            format!(
+                "{MINIMAL}keys:\n  m: {{ type: keyword, variants: [\"{variant}\"], fields: {{ fw: [x] }} }}\n"
+            )
+        };
+        Catalog::from_yaml(&key("<{value}>")).unwrap();
+        for bad in ["<>", "{value}", "{value}{value}"] {
+            assert!(error(&key(bad)).contains("variants"), "{bad}");
+        }
+        assert!(error(&format!("{MINIMAL}field_aliases:\n  a.b: a.b\n")).contains("第 5 行"));
+    }
+
+    #[test]
+    fn overlapping_patterns_are_found() {
+        let yaml = format!("{MINIMAL}  all:\n    index: \"fw-*\"\n  web:\n    index: \"web-*\"\n");
+        let catalog = Catalog::from_yaml(&yaml).unwrap();
+        assert_eq!(catalog.overlapping(), [("all", "fw")]);
+    }
+
+    #[test]
+    fn missing_file_explains_what_to_mount() {
+        let message = format!(
+            "{:#}",
+            Catalog::load(Path::new("/no/datasets.yaml")).unwrap_err()
+        );
+        assert!(message.contains("請掛載 datasets.yaml"), "{message}");
     }
 
     #[test]
@@ -522,34 +920,6 @@ protocols:
             read_ca_cert(Some("/no/such/ca.crt".into())).unwrap_err()
         );
         assert!(err.contains("ES_CA_CERT"), "{err}");
-    }
-
-    #[test]
-    fn limits_default_when_absent_and_are_checked() {
-        let yaml = r#"
-time_field: "@timestamp"
-protocols:
-  alert: { index_pattern: "alert-rollover-*", event_types: [alert], correlation_keys: [] }
-"#;
-        assert_eq!(Catalog::from_yaml(yaml).unwrap().limits.max_rows, 500);
-        let bad = format!("{yaml}limits:\n  raw_max_window: 30d\n");
-        let err = format!("{:#}", Catalog::from_yaml(&bad).unwrap_err());
-        assert!(err.contains("raw_max_window"), "{err}");
-        let bad = format!("{yaml}limits:\n  default_raw_window: 2d\n");
-        let err = format!("{:#}", Catalog::from_yaml(&bad).unwrap_err());
-        assert!(err.contains("default_raw_window"), "{err}");
-        let bad = format!("{yaml}limits:\n  max_output_chars: 100\n");
-        assert!(Catalog::from_yaml(&bad).is_err());
-    }
-
-    #[test]
-    fn rejects_unknown_keys() {
-        let yaml = r#"
-time_field: "@timestamp"
-protocols: {}
-extra: {}
-"#;
-        assert!(Catalog::from_yaml(yaml).is_err());
     }
 
     #[test]

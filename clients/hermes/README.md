@@ -11,13 +11,13 @@ Hermes Agent v1.0.1，在容器內執行，保留預設工具，只掛載 `~/.he
 | `ES_MCP_URL` | 單機 compose：`http://es-mcp:8080/mcp`；K8s：`http://es-mcp.soc.svc:8080/mcp` |
 | `ES_MCP_TOKEN` | es-mcp 的 `tokens` 中 `hermes:` 那一行的 token |
 
-- 工具名稱是 `mcp__soc_es__<工具名>`；改設定後在對話中執行 `/reload mcp`。
+- 工具名稱是 `mcp__es__<工具名>`；改設定後在對話中執行 `/reload mcp`。
 - `context_length` 不可低於 64,000。
 - `~/.hermes` 不可讓其他使用者寫入，否則 Hermes 拒絕連線模型。
 
 ## Skill
 
-`skills/` 的每個目錄都放進 `~/.hermes/skills/`，互動與排程都依 `description` 選用。排程可加 `--skill` 固定使用某份：
+`skills/` 與自己的 pipeline Skill，每個目錄都放進 `~/.hermes/skills/`，互動與排程都依 `description` 選用。排程可加 `--skill` 固定使用某份：
 
 ```bash
 hermes cron create --skill pipeline-ip-cross-protocol "0 9 * * *" "分析 203.0.113.10 過去 24 小時的活動"

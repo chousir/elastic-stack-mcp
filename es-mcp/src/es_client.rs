@@ -15,7 +15,10 @@ use serde_json::Value;
 
 use tokio::sync::Semaphore;
 
-use crate::config::{EsConfig, Limits};
+use crate::{
+    config::{EsConfig, Limits},
+    field_types::{TypeCache, TypeMap},
+};
 
 /// How long a call waits for a free query slot before giving up.
 const SLOT_WAIT: Duration = Duration::from_secs(10);
@@ -54,24 +57,28 @@ fn hint_text(hint: Option<&'static str>) -> String {
 fn hint_for(status: StatusCode, error_type: &str, reason: &str) -> Option<&'static str> {
     let r = reason.to_ascii_lowercase();
     let hint = if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
-        "權限不足：es-mcp 的 API key 只能讀取 5 個 rollover 索引。這不是查詢寫法的問題，不要重試，請告知使用者聯絡管理員。"
+        "權限不足：es-mcp 的 API key 不能讀取這個索引。這不是查詢寫法的問題，不要重試，請告知使用者聯絡管理員。"
     } else if status == StatusCode::TOO_MANY_REQUESTS || error_type == "circuit_breaking_exception"
     {
         "叢集忙碌或查詢佔用記憶體過多：縮小時間範圍、加上 WHERE 條件或改用 STATS 彙總後再試。"
     } else if r.contains("token recognition error at: '''") {
-        "ES|QL 的字串要用雙引號，例如 alert.action == \"allowed\"。"
+        "ES|QL 的字串要用雙引號，例如 WHERE <欄位> == \"值\"。"
     } else if r.contains("due to ambiguities") || r.contains("incompatible types") {
         "這個欄位在不同索引的型別不一致：用 TO_STRING(欄位) 轉型後再使用，或縮小時間範圍到型別一致的索引；可用 get_field_catalog 查看各型別。"
     } else if r.contains("unknown column") {
-        "欄位不存在：先用 get_field_catalog 確認欄位名稱（Suricata EVE 欄位，不是 ECS）。"
+        "欄位不存在：先用 get_field_catalog 確認欄位名稱，不要猜。"
     } else if r.contains("unknown index") || error_type == "index_not_found_exception" {
-        "索引不存在：這個協定目前沒有任何索引。"
+        "索引不存在：這個資料集目前沒有任何索引。"
     } else if r.contains("unknown function") {
         "函式不存在：ES|QL 函式名稱與 SQL 不同，例如 STD_DEV、DATE_EXTRACT、CONCAT。"
     } else if error_type == "parsing_exception" {
         "ES|QL 語法錯誤：比較用 ==、字串用雙引號、條件式用 CASE(條件, 值, …, 預設值)、萬用字元 LIKE \"*x*\"。"
-    } else if error_type == "verification_exception" && r.contains("cannot be used") {
-        "函式或運算子的參數型別不符：用 TO_STRING / TO_LONG / TO_IP 等轉型，或改用其他欄位。"
+    } else if r.contains("cannot convert string") {
+        "比較的值不符合欄位型別：先用 get_field_catalog 確認型別，用 inspect_field_values 看實際的值。"
+    } else if error_type == "verification_exception"
+        && (r.contains("cannot be used") || r.contains("argument of") || r.contains("must be ["))
+    {
+        "型別不符：先用 get_field_catalog 確認欄位型別。數字不加引號、字串加雙引號；必要時用 TO_STRING / TO_LONG / TO_IP 轉型。"
     } else {
         return None;
     };
@@ -112,6 +119,7 @@ pub struct EsClient {
     /// Bounds concurrent ES|QL queries from this replica.
     query_slots: Arc<Semaphore>,
     query_timeout: Duration,
+    types: Arc<TypeCache>,
 }
 
 /// ES|QL result in row form.
@@ -196,12 +204,13 @@ impl EsClient {
             base_url: cfg.url.clone(),
             query_slots: Arc::new(Semaphore::new(limits.max_concurrent_queries)),
             query_timeout: Duration::from_secs(limits.query_timeout_secs),
+            types: Arc::default(),
         })
     }
 
     /// Runs ES|QL through the async API so slow queries can be cancelled
-    /// server-side. `filter` is the injected time-window filter.
-    pub async fn esql(&self, query: &str, filter: Value) -> Result<EsqlResult, EsError> {
+    /// server-side. `filter` is the injected time window, if any.
+    pub async fn esql(&self, query: &str, filter: Option<Value>) -> Result<EsqlResult, EsError> {
         self.esql_with_params(query, filter, Vec::new()).await
     }
 
@@ -210,7 +219,7 @@ impl EsClient {
     pub async fn esql_with_params(
         &self,
         query: &str,
-        filter: Value,
+        filter: Option<Value>,
         params: Vec<Value>,
     ) -> Result<EsqlResult, EsError> {
         let _slot = tokio::time::timeout(SLOT_WAIT, self.query_slots.acquire())
@@ -220,11 +229,13 @@ impl EsClient {
         let wait = self.query_timeout.as_secs();
         let mut body = serde_json::json!({
             "query": query,
-            "filter": filter,
             "wait_for_completion_timeout": format!("{wait}s"),
             "keep_on_completion": false,
             "keep_alive": "1m",
         });
+        if let Some(filter) = filter {
+            body["filter"] = filter;
+        }
         if !params.is_empty() {
             body["params"] = Value::Array(params);
         }
@@ -268,7 +279,7 @@ impl EsClient {
         }
     }
 
-    /// Field capabilities for `index` (a validated pattern such as `alert-rollover-*`).
+    /// Field capabilities for `index` (a validated pattern such as `logs-app-*`).
     ///
     /// With `index_filter`, only indices that may contain matching documents are
     /// consulted, which keeps the call cheap across many rollover indices.
@@ -294,6 +305,26 @@ impl EsClient {
         };
         let response = request.send().await.map_err(EsError::Transport)?;
         Self::decode(response).await
+    }
+
+    /// Field types of `index`, cached; `None` when they cannot be read, so
+    /// callers skip type checks and leave errors to Elasticsearch.
+    pub async fn field_types(&self, index: &str) -> Option<Arc<TypeMap>> {
+        if let Some(types) = self.types.get(index) {
+            return Some(types);
+        }
+        match self.field_caps(index, "*", None).await {
+            Ok(caps) if !caps.indices.is_empty() => {
+                let types = Arc::new(TypeMap::new(&caps));
+                self.types.put(index, types.clone());
+                Some(types)
+            }
+            Ok(_) => None,
+            Err(error) => {
+                tracing::warn!(%error, index, "cannot read field types");
+                None
+            }
+        }
     }
 
     async fn decode<T: serde::de::DeserializeOwned>(
@@ -393,6 +424,12 @@ mod tests {
             &json!({ "error": { "type": "verification_exception", "reason": "Found 1 problem\nline 1:45: Cannot use field [http.url] due to ambiguities being mapped as [2] incompatible types" } }),
         );
         assert!(e.to_string().contains("TO_STRING"), "{e}");
+        let hint = hint_for(
+            StatusCode::BAD_REQUEST,
+            "verification_exception",
+            "first argument of [status == \"x\"] is [numeric] so second argument must also be [numeric]",
+        );
+        assert!(hint.unwrap().contains("get_field_catalog"));
         assert!(hint_for(StatusCode::BAD_REQUEST, "x", "something else").is_none());
     }
 }

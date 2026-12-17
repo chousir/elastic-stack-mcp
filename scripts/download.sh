@@ -44,14 +44,15 @@ project() {
   git bundle create "$out/repo/elastic-stack-mcp.bundle" --all
   cp scripts/verify-offline.sh "$out/verify-offline.sh"
   rm -f "$out"/skills/*.zip
-  python3 -I - skills "$out/skills" <<'PY'
+  python3 -I - "$out/skills" skills examples/*/skills <<'PY'
 import pathlib, sys, zipfile
-src, dst = map(pathlib.Path, sys.argv[1:3])
-for skill in sorted(p for p in src.iterdir() if (p / "SKILL.md").is_file()):
-    with zipfile.ZipFile(dst / f"{skill.name}.zip", "w", zipfile.ZIP_DEFLATED) as z:
-        for f in sorted(skill.rglob("*")):
-            if f.is_file():
-                z.write(f, f.relative_to(src))
+dst = pathlib.Path(sys.argv[1])
+for src in map(pathlib.Path, sys.argv[2:]):
+    for skill in sorted(p for p in src.iterdir() if (p / "SKILL.md").is_file()):
+        with zipfile.ZipFile(dst / f"{skill.name}.zip", "w", zipfile.ZIP_DEFLATED) as z:
+            for f in sorted(skill.rglob("*")):
+                if f.is_file():
+                    z.write(f, f.relative_to(src))
 PY
 }
 

@@ -5,6 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 REPO=$(cd .. && pwd)
+export ES_MCP_DATASETS="$REPO/examples/suricata/datasets.yaml" PIPELINE_DIR="$REPO/examples/suricata/skills"
 export E2E_DIR="$PWD/e2e-clients" ELASTIC_PASSWORD=e2e-elastic-password
 es_image=docker.elastic.co/elasticsearch/elasticsearch:9.4.2
 llm_image=nousresearch/hermes-agent:v1.0.1
@@ -65,7 +66,7 @@ printf 'image\t-\tes-mcp:dev\t%s\t-\n' "$(docker image inspect -f '{{.Id}}' es-m
 (cd "$tmp/packages" && sha256sum MANIFEST > SHA256SUMS)
 sed -n 's/^opencode://p' "$ES_MCP_SECRETS_DIR/tokens" > "$tmp/token"
 
-verify() { "$REPO/scripts/verify-offline.sh" --es-url "$es" --api-key-file "$ES_MCP_SECRETS_DIR/es-api-key" "$@"; }
+verify() { "$REPO/scripts/verify-offline.sh" --datasets "$ES_MCP_DATASETS" --es-url "$es" --api-key-file "$ES_MCP_SECRETS_DIR/es-api-key" "$@"; }
 rejects() { # rejects <text in the error> <verify args...>
   local text=$1 output; shift
   if output=$(verify "$@" 2>&1); then die "should fail with '$text': $*"; fi
@@ -81,11 +82,22 @@ ok "verify-offline.sh steps 1-7 with --ca, 3-5 without"
 rejects "FAIL [3]" --steps 3 --ca "$E2E_CERTS/other/ca.crt"
 rejects "FAIL [5]" --steps 5 --ca "$E2E_CERTS/other/ca.crt"
 rejects "cluster:manage_own_api_key" --steps 4 --ca "$ca" --api-key-file "$ES_MCP_SECRETS_DIR/wide-key"
+printf 'datasets:\n  gone: { index: "gone-*" }\n' > "$tmp/gone.yaml"
+printf 'datasets:\n  alert: { index: "alert-rollover-*", time_field: src_ip }\n' > "$tmp/time.yaml"
+printf 'datasets:\n  alert: { index: "*" }\n' > "$tmp/invalid.yaml"
+rejects "gone-*:read=沒有" --steps 4 --datasets "$tmp/gone.yaml"
+rejects "time_field src_ip 的型別是 ip" --steps 4 --datasets "$tmp/time.yaml"
+rejects "第 2 行，datasets.alert.index" --steps 4 --datasets "$tmp/invalid.yaml"
 rejects "把工具呼叫寫成一般文字" --llm-url "$llm/text" --llm-model qwen4 --steps 7
 rejects "沒有呼叫工具" --llm-url "$llm/notool" --llm-model qwen4 --steps 7
 rejects "缺少必填欄位" --llm-url "$llm/missing" --llm-model qwen4 --steps 7
 rejects "max_model_len" --llm-url "$llm/short" --llm-model qwen4 --steps 7
 rejects "沒有模型 other" --llm-url "$llm" --llm-model other --steps 7
+
+docker run --rm --network host -v "$ES_MCP_SECRETS_DIR/es-api-key:/key:ro" -e ES_API_KEY_FILE=/key -e ES_URL="$es" es-mcp:dev \
+  init-dataset --name alert --index "alert-rollover-*" > "$tmp/draft.yaml" 2>/dev/null
+verify --steps 4-5 --datasets "$tmp/draft.yaml" > "$tmp/draft.out" || die "the init-dataset draft does not work: $(cat "$tmp/draft.out")"
+ok "init-dataset draft starts es-mcp unchanged"
 
 container=$(compose ps -q es-mcp)
 docker inspect "$container" | python3 -I -c '
@@ -104,14 +116,14 @@ ok "docker/compose.yaml: hardened, 127.0.0.1 only, with and without compose.ca.y
 export VLLM_BASE_URL=http://llm:8000/v1 VLLM_API_KEY=""
 for _ in 1 2; do REPO=$REPO bash -euc "$(documented E1)"; done
 mkdir "$OPENCODE_DIR/.opencode/skills/other-skill"
-printf -- '---\nname: other-skill\ndescription: not allowed for soc-analyst\n---\nOTHER-SKILL-BODY\n' > "$OPENCODE_DIR/.opencode/skills/other-skill/SKILL.md"
+printf -- '---\nname: other-skill\ndescription: not allowed for data-analyst\n---\nOTHER-SKILL-BODY\n' > "$OPENCODE_DIR/.opencode/skills/other-skill/SKILL.md"
 requests() { compose logs --no-log-prefix llm | grep "\"$1\"" | tail -n 1; }
-audited() { compose logs --no-log-prefix es-mcp | grep '"target":"audit"' | grep "\"$1\"" | grep pivot_entity_summary >/dev/null; }
+audited() { compose logs --no-log-prefix es-mcp | grep '"target":"audit"' | grep "\"$1\"" | grep summarize_by_key >/dev/null; }
 
-compose run --rm -T opencode mcp list < /dev/null 2>&1 | grep connected >/dev/null || die "opencode: soc-es not connected"
-compose run --rm -T opencode run --agent soc-analyst "用 pipeline-ip-cross-protocol 分析 203.0.113.10" < /dev/null > "$tmp/opencode.out" 2>&1 ||
+compose run --rm -T opencode mcp list < /dev/null 2>&1 | grep connected >/dev/null || die "opencode: es not connected"
+compose run --rm -T opencode run --agent data-analyst "用 pipeline-ip-cross-protocol 分析 203.0.113.10" < /dev/null > "$tmp/opencode.out" 2>&1 ||
   die "opencode: $(tail -n 20 "$tmp/opencode.out")"
-requests soc-es_pivot_entity_summary | python3 -I -c '
+requests es_summarize_by_key | python3 -I -c '
 import json, sys
 r = json.loads(sys.stdin.read())
 assert r["auth"] is None and r["model"] == "qwen4", r["auth"]
@@ -120,7 +132,7 @@ assert len(r["results"]) == 4, r
 denied, pipeline, basics, pivot = r["results"]
 assert "OTHER-SKILL-BODY" not in denied, denied
 assert "指定 IP 的跨協定事件關聯" in pipeline and "先探索" in basics
-assert "| alert | 1 |" in pivot, pivot' || die "opencode: unexpected tool results: $(requests soc-es_pivot_entity_summary)"
+assert "| alert | 1 |" in pivot, pivot' || die "opencode: unexpected tool results: $(requests es_summarize_by_key)"
 audited opencode || die "opencode: no audit record in es-mcp"
 ok "opencode without internet and VLLM_API_KEY: pipeline skill, then es-mcp against Elasticsearch"
 

@@ -9,7 +9,7 @@ model:
 #   單機 compose：http://es-mcp:8080/mcp
 #   K8s：         http://es-mcp.soc.svc:8080/mcp
 mcp_servers:
-  soc_es:
+  es:
     url: "${ES_MCP_URL}"
     headers:
       Authorization: "Bearer ${ES_MCP_TOKEN}"

@@ -6,3 +6,4 @@ target/
 packages/
 elastic-stack-mcp-airgap-*.tar*
 *.tar.gz
+es-mcp/config/

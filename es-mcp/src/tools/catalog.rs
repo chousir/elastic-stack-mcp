@@ -1,19 +1,19 @@
-//! `get_field_catalog`: the live field list of one protocol's indices.
+//! `get_field_catalog`: the live field list of one dataset.
 
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::{ToolError, ToolOutput, protocol};
+use super::{ToolError, ToolOutput, dataset};
 use crate::{
-    config::Catalog,
+    config::{Catalog, DatasetDef},
     es_client::{EsClient, FieldCapsResponse},
     formatter::Table,
 };
 
 pub const NAME: &str = "get_field_catalog";
-pub const DESCRIPTION: &str = "列出某個協定索引實際存在的欄位、型別，以及能否聚合（資料來源：Elasticsearch _field_caps）。\
-不確定欄位名稱或型別時先呼叫這個工具，不要猜。protocol 可用值：alert、http、mail、sip、ike。";
+pub const DESCRIPTION: &str = "列出某個資料集實際存在的欄位、型別、能否聚合與說明（即時讀取 Elasticsearch _field_caps）。\
+不確定欄位名稱或型別時先呼叫這個工具，不要猜。dataset 可用值：{datasets}。";
 
 /// Fields listed before the output is cut; ask for a narrower `field_pattern` beyond this.
 const MAX_FIELDS: usize = 400;
@@ -23,10 +23,9 @@ const MAX_PATTERN_LEN: usize = 128;
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct FieldCatalogParams {
-    /// 協定名稱：alert、http、mail、sip、ike
-    #[schemars(extend("enum" = ["alert", "http", "mail", "sip", "ike"]))]
-    pub protocol: String,
-    /// 只列出符合的欄位，可用 * 萬用字元，例如 `http.*`、`*_ip`。省略時列出全部欄位。
+    /// 資料集名稱，見 list_datasets
+    pub dataset: String,
+    /// 只列出符合的欄位，可用 * 萬用字元，例如 `user.*`、`*_id`。省略時列出全部欄位。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub field_pattern: Option<String>,
 }
@@ -46,7 +45,7 @@ pub async fn run(
     catalog: &Catalog,
     params: &FieldCatalogParams,
 ) -> Result<ToolOutput, ToolError> {
-    let (protocol, def) = protocol(catalog, &params.protocol)?;
+    let (dataset, def) = dataset(catalog, &params.dataset)?;
     let pattern = match params.field_pattern.as_deref().map(str::trim) {
         None | Some("") => "*",
         Some(p) => {
@@ -55,30 +54,44 @@ pub async fn run(
         }
     };
 
-    let recent = json!({ "range": { catalog.time_field.as_str(): { "gte": LOOKBACK } } });
-    let mut response = es
-        .field_caps(&def.index_pattern, pattern, Some(recent))
-        .await?;
+    let recent = def
+        .time_field
+        .as_ref()
+        .map(|time| json!({ "range": { time.as_str(): { "gte": LOOKBACK } } }));
+    let mut response = es.field_caps(&def.index, pattern, recent).await?;
+    let mut scope = if def.time_field.is_some() {
+        Scope::Recent
+    } else {
+        Scope::All
+    };
     // No recent data, or a wrong `time_field`: retry unfiltered and say so.
-    let unfiltered = response.indices.is_empty();
-    if unfiltered {
-        response = es.field_caps(&def.index_pattern, pattern, None).await?;
+    if response.indices.is_empty() && scope == Scope::Recent {
+        scope = Scope::Fallback;
+        response = es.field_caps(&def.index, pattern, None).await?;
     }
     if response.indices.is_empty() {
         return Err(ToolError::invalid(format!(
             "找不到符合 `{}` 的索引，請確認索引是否存在。",
-            def.index_pattern
+            def.index
         )));
     }
 
-    let rows = summarize(&response);
+    let mut rows = summarize(&response);
+    // Described fields first, so a cut list keeps them.
+    rows.sort_by_key(|r| def.field_description(&r.name).is_none());
+    let missing: Vec<&str> = def
+        .fields
+        .keys()
+        .filter(|f| matches_pattern(f, pattern) && !response.fields.contains_key(*f))
+        .map(String::as_str)
+        .collect();
     let text = render(&RenderInput {
-        protocol: &protocol,
-        index_pattern: &def.index_pattern,
-        time_field: &catalog.time_field,
+        dataset: &dataset,
+        def,
         index_count: response.indices.len(),
-        unfiltered,
+        scope,
         rows: &rows,
+        missing: &missing,
     });
     Ok(ToolOutput {
         text,
@@ -98,6 +111,30 @@ fn validate_pattern(pattern: &str) -> Result<(), ToolError> {
             "field_pattern 只能包含英數字與 _ . * @ -，長度不超過 {MAX_PATTERN_LEN}。"
         )))
     }
+}
+
+/// `*` matches any run of characters, as in `_field_caps`.
+fn matches_pattern(name: &str, pattern: &str) -> bool {
+    match pattern.split_once('*') {
+        None => name == pattern,
+        Some((prefix, rest)) => name.strip_prefix(prefix).is_some_and(|tail| {
+            rest.is_empty()
+                || tail
+                    .char_indices()
+                    .map(|(i, _)| i)
+                    .chain([tail.len()])
+                    .any(|i| matches_pattern(&tail[i..], rest))
+        }),
+    }
+}
+
+/// Which indices the field list covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    Recent,
+    All,
+    /// `Recent` matched nothing.
+    Fallback,
 }
 
 /// Drops metadata fields (`_id`, `_index`…) and object/nested parents' plain
@@ -125,34 +162,40 @@ pub fn summarize(response: &FieldCapsResponse) -> Vec<FieldRow> {
 }
 
 struct RenderInput<'a> {
-    protocol: &'a str,
-    index_pattern: &'a str,
-    time_field: &'a str,
+    dataset: &'a str,
+    def: &'a DatasetDef,
     index_count: usize,
-    unfiltered: bool,
+    scope: Scope,
     rows: &'a [FieldRow],
+    /// Described in the configuration but absent from the mapping.
+    missing: &'a [&'a str],
 }
 
 fn render(input: &RenderInput<'_>) -> String {
     let mut out = String::new();
-    let scope = if input.unfiltered {
-        "全部"
-    } else {
-        "近 7 天有資料的"
+    let scope = match input.scope {
+        Scope::Recent => "近 7 天有資料的",
+        Scope::All | Scope::Fallback => "全部",
     };
     out.push_str(&format!(
-        "> 協定：{}｜索引：`{}`（{} {} 個索引）｜欄位數：{}\n",
-        input.protocol,
-        input.index_pattern,
+        "> 資料集：{}｜索引：`{}`（{} {} 個索引）｜欄位數：{}\n",
+        input.dataset,
+        input.def.index,
         scope,
         input.index_count,
         input.rows.len()
     ));
-    if input.unfiltered {
+    if input.scope == Scope::Fallback {
         out.push_str(&format!(
             "> ⚠️ 用時間欄位 `{}` 篩選近 7 天時沒有任何索引符合，已改查全部索引。\
-如果這些索引其實有近期資料，代表 protocols.yaml 的 time_field 設定可能不正確。\n",
-            input.time_field
+如果這些索引其實有近期資料，代表 datasets.yaml 的 time_field 設定可能不正確。\n",
+            input.def.time_field.as_deref().unwrap_or_default()
+        ));
+    }
+    if !input.missing.is_empty() {
+        out.push_str(&format!(
+            "> ⚠️ datasets.yaml 有說明、但{scope}索引中不存在的欄位（不要使用）：{}\n",
+            input.missing.join("、")
         ));
     }
     if input.rows.iter().any(|r| r.types.len() > 1) {
@@ -165,13 +208,22 @@ fn render(input: &RenderInput<'_>) -> String {
     }
     out.push('\n');
 
-    let mut table = Table::new(&["欄位", "型別", "可聚合", "可搜尋"], 120);
+    let mut table = Table::new(&["欄位", "型別", "可聚合", "可搜尋", "說明"], 200);
     for row in input.rows.iter().take(MAX_FIELDS) {
+        let mut description = input
+            .def
+            .field_description(&row.name)
+            .unwrap_or("未說明")
+            .to_owned();
+        if input.def.hides(&row.name) {
+            description.push_str("（只能在 WHERE 中使用，不回傳）");
+        }
         table.push([
             row.name.as_str(),
             &row.types.join(", "),
             mark(row.aggregatable),
             mark(row.searchable),
+            &description,
         ]);
     }
     out.push_str(&table.to_markdown());
@@ -227,18 +279,42 @@ mod tests {
     #[test]
     fn render_flags_unfiltered_and_conflicts() {
         let rows = summarize(&sample());
+        let catalog = Catalog::from_yaml(
+            "datasets:\n  web:\n    index: web-*\n    time_field: \"@timestamp\"\n    \
+             fields: { alert.signature_id: 編號 }\n    hidden_fields: [http]\n",
+        )
+        .unwrap();
         let text = render(&RenderInput {
-            protocol: "alert",
-            index_pattern: "alert-rollover-*",
-            time_field: "@timestamp",
+            dataset: "web",
+            def: &catalog.datasets["web"],
             index_count: 2,
-            unfiltered: true,
+            scope: Scope::Fallback,
             rows: &rows,
+            missing: &["gone"],
         });
+        assert!(text.contains("不存在的欄位（不要使用）：gone"), "{text}");
+        assert!(
+            text.contains("未說明（只能在 WHERE 中使用，不回傳）"),
+            "{text}"
+        );
         assert!(text.contains("（全部 2 個索引）"));
         assert!(text.contains("time_field 設定可能不正確"));
         assert!(text.contains("型別不一致"));
-        assert!(text.contains("| alert.signature_id | long | ✓ | ✓ |"));
+        assert!(text.contains("| alert.signature_id | long | ✓ | ✓ | 編號 |"));
+    }
+
+    #[test]
+    fn patterns_match_like_field_caps() {
+        for (name, pattern, expected) in [
+            ("a.b", "*", true),
+            ("a.b", "a.*", true),
+            ("a.b", "*.b", true),
+            ("a.b.c", "a*c", true),
+            ("a.b", "a", false),
+            ("a.b", "*c*", false),
+        ] {
+            assert_eq!(matches_pattern(name, pattern), expected, "{name} {pattern}");
+        }
     }
 
     #[test]

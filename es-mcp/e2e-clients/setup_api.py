@@ -44,6 +44,9 @@ for protocol in ("alert", "http", "mail", "sip", "ike"):
 now = admin("GET", "_nodes/stats/os")["nodes"].popitem()[1]["timestamp"]
 admin("POST", "alert-rollover-000001/_doc?refresh=true", {
     "@timestamp": now - 60_000, "event_type": "alert", "src_ip": "203.0.113.10", "dest_ip": "10.0.0.5", "flow_id": 1234567890123456789})
+for protocol in ("http", "mail", "sip", "ike"):  # verify-offline.sh expects data in every dataset
+    admin("POST", f"{protocol}-rollover-000001/_doc?refresh=true", {
+        "@timestamp": now - 60_000, "event_type": protocol, "src_ip": "192.0.2.1", "dest_ip": "192.0.2.2", "flow_id": 1})
 
 for attempt in range(2):  # every step must be repeatable
     for request in documented("B1"):

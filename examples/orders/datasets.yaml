@@ -1,0 +1,59 @@
+# 訂單、出貨與商品主檔。商品主檔沒有時間欄位，出貨的時間欄位與訂單不同。
+instructions: |
+  資料是網路商店的訂單、出貨與商品主檔。訂單只記錄商品編號，品名與分類要到 products 查。
+
+datasets:
+  orders:
+    index: "orders-*"
+    description: 訂單，每筆一張
+    time_field: ordered_at
+    fields:
+      ordered_at: 下單時間（UTC）
+      order_id: 訂單編號
+      customer.email: 顧客信箱
+      client_ips: 下單時經過的 IP，多值
+      items.sku: 訂單中的商品編號，多值
+      status: paid、cancelled 或 refunded
+      total: 金額（新台幣）
+      payment_token: 付款代碼，不回傳
+    hidden_fields: [payment_token]
+    summary_fields: [status, total, customer.email, items.sku]
+    top_fields: [status, customer.email]
+  shipments:
+    index: "shipments-*"
+    description: 出貨紀錄，一張訂單可能分多次出貨
+    time_field: shipped_at
+    fields:
+      shipped_at: 出貨時間（UTC）
+      order_id: 訂單編號
+      sku: 商品編號
+      carrier: 物流商
+    summary_fields: [carrier, sku]
+    top_fields: [carrier]
+  products:
+    index: "products"
+    description: 商品主檔，每個商品一筆
+    fields:
+      sku: 商品編號
+      name: 品名
+      category: 分類
+      price: 定價（新台幣）
+    summary_fields: [name, category, price]
+    top_fields: [category]
+
+keys:
+  sku:
+    description: 商品編號
+    type: keyword
+    fields: { orders: [items.sku], shipments: [sku], products: [sku] }
+  order_id:
+    description: 訂單編號
+    type: number
+    fields: { orders: [order_id], shipments: [order_id] }
+  client_ip:
+    description: 下單 IP
+    type: ip
+    fields: { orders: [client_ips] }
+
+field_aliases:
+  product_id: sku

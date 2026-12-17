@@ -1,0 +1,148 @@
+# Suricata 8 原生 EVE 欄位，依事件類型分成 5 個索引。
+instructions: |
+  資料是 Suricata 8 的原生 EVE 事件，欄位不是 ECS：用 src_ip，不用 source.ip。
+  單一 IP、網域、信箱或規則編號的全貌用 summarize_by_key；同一條連線跨協定的內容用 correlate_by_key（key 為 flow_id 或 community_id）。
+
+limits:
+  raw_max_window: 24h         # 沒有 STATS 的查詢
+  stats_max_window: 7d        # 有 STATS 的查詢
+  default_raw_window: 1h
+  default_stats_window: 24h
+  default_rows: 100
+  max_rows: 500
+  cell_max_chars: 256
+  max_columns: 30
+  max_output_chars: 30000
+  max_concurrent_queries: 16  # 每個 es-mcp 實例
+  query_timeout_secs: 20
+
+datasets:
+  alert:
+    index: "alert-rollover-*"
+    description: 觸發規則的告警事件
+    time_field: "@timestamp"
+    fields:
+      "@timestamp": 事件時間（UTC）
+      event_type: 事件類型
+      flow_id: 連線 ID，64 位元整數，只在同一感測器內唯一
+      community_id: 連線識別，跨感測器、跨工具通用，格式為版本加 base64
+      src_ip: 來源 IP；告警中是觸發規則的封包來源，不一定是攻擊者
+      src_port: 來源 port
+      dest_ip: 目的 IP
+      dest_port: 目的 port
+      proto: 傳輸層協定
+      app_proto: 應用層協定
+      alert.signature_id: 規則編號（SID）
+      alert.signature: 規則名稱
+      alert.severity: 嚴重度，1 最嚴重
+      alert.action: allowed 或 blocked
+      alert.category: 規則分類
+    hidden_fields: [payload, payload_printable, packet, rule]
+    summary_fields: [event_type, src_ip, src_port, dest_ip, dest_port, proto, app_proto, alert.signature_id, alert.signature, alert.severity, alert.action, alert.category]
+    top_fields: [alert.signature, dest_ip]
+  http:
+    index: "http-rollover-*"
+    description: HTTP 請求與回應
+    time_field: "@timestamp"
+    fields:
+      flow_id: 連線 ID，與 alert 相同
+      src_ip: 用戶端 IP
+      dest_ip: 伺服器 IP
+      http.hostname: Host 標頭
+      http.url: 請求路徑與查詢字串
+      http.http_method: 請求方法
+      http.status: 回應狀態碼
+      http.http_user_agent: User-Agent
+    hidden_fields: [http.http_request_body, http.http_response_body]
+    summary_fields: [event_type, src_ip, src_port, dest_ip, dest_port, proto, app_proto, http.http_method, http.hostname, http.url, http.status, http.http_user_agent, http.http_content_type]
+    top_fields: [http.hostname, http.http_user_agent]
+  mail:
+    index: "mail-rollover-*"
+    description: SMTP 郵件傳送
+    time_field: "@timestamp"
+    fields:
+      flow_id: 連線 ID，與 alert 相同
+      smtp.helo: 寄件端宣告的主機名稱
+      smtp.mail_from: 信封寄件者，值含 <>
+      smtp.rcpt_to: 信封收件者，多值，值含 <>
+      email.from: 信件標頭的寄件者
+      email.to: 信件標頭的收件者，多值
+      email.subject: 主旨
+      email.attachment: 附件檔名，多值
+    summary_fields: [event_type, src_ip, src_port, dest_ip, dest_port, proto, app_proto, smtp.helo, smtp.mail_from, smtp.rcpt_to, email.from, email.subject, email.attachment]
+    top_fields: [smtp.mail_from, src_ip]
+  sip:
+    index: "sip-rollover-*"
+    description: SIP 信令
+    time_field: "@timestamp"
+    fields:
+      sip.method: 請求方法，只出現在請求
+      sip.uri: 請求 URI
+      sip.code: 回應代碼，只出現在回應
+      sip.reason: 回應說明
+    summary_fields: [event_type, src_ip, src_port, dest_ip, dest_port, proto, app_proto, sip.method, sip.uri, sip.code, sip.reason]
+    top_fields: [sip.method, src_ip]
+  ike:
+    index: "ike-rollover-*"
+    description: IKE 金鑰交換
+    time_field: "@timestamp"
+    fields:
+      ike.version_major: IKE 版本，1 或 2
+      ike.exchange_type: 交換類型代碼
+      ike.alg_enc: 加密演算法
+      ike.alg_hash: 雜湊演算法
+      ike.alg_dh: DH 群組
+      ike.init_spi: 發起端 SPI
+    summary_fields: [event_type, src_ip, src_port, dest_ip, dest_port, proto, app_proto, ike.version_major, ike.exchange_type, ike.alg_enc, ike.alg_hash, ike.alg_dh, ike.init_spi]
+    top_fields: [src_ip, ike.alg_enc]
+
+keys:
+  ip:
+    description: 來源或目的 IP
+    type: ip
+    fields: { alert: [src_ip, dest_ip], http: [src_ip, dest_ip], mail: [src_ip, dest_ip], sip: [src_ip, dest_ip], ike: [src_ip, dest_ip] }
+  domain:
+    description: 網域
+    type: keyword
+    normalize: domain
+    fields: { http: [http.hostname], mail: [smtp.helo] }
+  email:
+    description: 寄件者或收件者信箱
+    type: keyword
+    variants: ["<{value}>"]
+    fields: { mail: [smtp.mail_from, smtp.rcpt_to, email.from, email.to] }
+  sid:
+    description: 規則編號
+    type: number
+    fields: { alert: [alert.signature_id] }
+  flow_id:
+    description: 同一條連線（同一感測器內唯一）
+    type: number
+    fields: { alert: [flow_id], http: [flow_id], mail: [flow_id], sip: [flow_id], ike: [flow_id] }
+  community_id:
+    description: 同一條連線（跨感測器）
+    type: keyword
+    fields: { alert: [community_id], http: [community_id], mail: [community_id], sip: [community_id], ike: [community_id] }
+
+field_aliases:
+  source.ip: src_ip
+  destination.ip: dest_ip
+  source.port: src_port
+  destination.port: dest_port
+  network.transport: proto
+  network.protocol: app_proto
+  network.community_id: community_id
+  url.full: http.url
+  url.original: http.url
+  url.path: http.url
+  url.domain: http.hostname
+  user_agent.original: http.http_user_agent
+  http.request.method: http.http_method
+  http.response.status_code: http.status
+  rule.id: alert.signature_id
+  rule.name: alert.signature
+  rule.category: alert.category
+  event.severity: alert.severity
+  event.action: alert.action
+  email.from.address: email.from
+  email.to.address: email.to

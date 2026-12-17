@@ -1,5 +1,5 @@
 # All builds and tests run in Docker (see scripts/dev.sh):
-#   docker build --target test -t es-mcp:test .   # fmt + clippy + unit/integration tests
+#   docker build --target test --build-context examples=../examples -t es-mcp:test .   # fmt + clippy + unit/integration tests
 #   docker build -t es-mcp:dev .                  # runtime image
 # Builder and runtime must share the Debian release (glibc): trixie ↔ debian13.
 #
@@ -27,11 +27,12 @@ FROM ${DEPS_IMAGE} AS source
 ARG CARGO_NET_OFFLINE=false
 ENV CARGO_NET_OFFLINE=${CARGO_NET_OFFLINE}
 COPY src ./src
-COPY config ./config
 COPY tests ./tests
 RUN touch src/main.rs src/lib.rs
 
+# The examples live outside this directory: --build-context examples=../examples
 FROM source AS test
+COPY --from=examples . /examples
 RUN cargo fmt --check \
     && cargo clippy --locked --all-targets -- -D warnings \
     && cargo test --locked
@@ -41,8 +42,7 @@ RUN cargo build --locked --release
 
 FROM ${RUNTIME_IMAGE}
 COPY --from=builder /src/target/release/es-mcp /usr/local/bin/es-mcp
-# Default config; in Kubernetes a ConfigMap is mounted over this directory.
-COPY config/protocols.yaml /etc/es-mcp/protocols.yaml
+# No dataset configuration is built in: mount datasets.yaml into this directory.
 ENV ES_MCP_LISTEN=0.0.0.0:8080 \
     ES_MCP_CONFIG_DIR=/etc/es-mcp
 EXPOSE 8080

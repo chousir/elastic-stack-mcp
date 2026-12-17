@@ -22,7 +22,11 @@ services:
       ES_MCP_CLIENT_TOKENS_FILE: /run/secrets/tokens
       ES_MCP_ALLOWED_HOSTS: localhost,127.0.0.1,es-mcp
     volumes:
-      - ../config:/etc/es-mcp:ro
+      - type: bind
+        source: ${ES_MCP_DATASETS:-~/.config/es-mcp/datasets.yaml}
+        target: /etc/es-mcp/datasets.yaml
+        read_only: true
+        bind: { create_host_path: false }
       - type: bind
         source: ${ES_MCP_SECRETS_DIR:-~/.config/es-mcp}/es-api-key
         target: /run/secrets/es-api-key

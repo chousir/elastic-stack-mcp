@@ -8,19 +8,19 @@ import http.server
 import json
 
 PIPELINE = "pipeline-ip-cross-protocol"
-PIVOT = {"entity_type": "ip", "value": "203.0.113.10", "time_range": "24h"}
+SUMMARY = {"key": "ip", "value": "203.0.113.10", "time_range": "24h"}
 
 
 def plan(tools):
     if "skill" in tools:  # opencode
         return [("skill", {"name": "other-skill"}), ("skill", {"name": PIPELINE}),
-                ("skill", {"name": "elastic-query-basics"}), ("soc-es_pivot_entity_summary", PIVOT)]
+                ("skill", {"name": "elastic-query-basics"}), ("es_summarize_by_key", SUMMARY)]
     if "skill_view" in tools:  # Hermes
-        name = "mcp__soc_es__pivot_entity_summary"
-        pivot = (name, PIVOT) if name in tools else ("tool_call", {"name": name, "arguments": PIVOT})
-        return [("skill_view", {"name": PIPELINE}), pivot]
+        name = "mcp__es__summarize_by_key"
+        summary = (name, SUMMARY) if name in tools else ("tool_call", {"name": name, "arguments": SUMMARY})
+        return [("skill_view", {"name": PIPELINE}), summary]
     if "get_field_catalog" in tools:  # verify-offline.sh
-        return [("get_field_catalog", {"protocol": "alert"})]
+        return [("get_field_catalog", {"dataset": "alert"})]
     return []
 
 

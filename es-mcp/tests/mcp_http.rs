@@ -17,6 +17,8 @@ use wiremock::{
     matchers::{body_partial_json, body_string_contains, header, method, path, query_param},
 };
 
+const SURICATA: &str = include_str!("../../examples/suricata/datasets.yaml");
+const ORDERS: &str = include_str!("../../examples/orders/datasets.yaml");
 const TOKEN: &str = "test-token-0123456789abcdef0123456789abcdef";
 const ES_KEY: &str = "dGVzdDprZXk=";
 
@@ -28,8 +30,12 @@ struct Harness {
 }
 
 async fn start() -> Harness {
+    start_with(SURICATA).await
+}
+
+async fn start_with(config: &str) -> Harness {
     let es = MockServer::start().await;
-    let catalog = Catalog::from_yaml(include_str!("../config/protocols.yaml")).unwrap();
+    let catalog = Catalog::from_yaml(config).unwrap();
     let es_client = EsClient::new(
         &EsConfig {
             url: es.uri(),
@@ -159,7 +165,7 @@ async fn initialize_reports_server_and_instructions() {
         result["instructions"]
             .as_str()
             .unwrap()
-            .contains("UNTRUSTED_LOG_DATA")
+            .contains("UNTRUSTED_DATA")
     );
 }
 
@@ -175,7 +181,7 @@ async fn lists_field_catalog_tool_as_read_only() {
         .find(|t| t["name"] == "get_field_catalog")
         .unwrap();
     assert_eq!(tool["annotations"]["readOnlyHint"], true);
-    assert_eq!(tool["inputSchema"]["required"], json!(["protocol"]));
+    assert_eq!(tool["inputSchema"]["required"], json!(["dataset"]));
 }
 
 #[tokio::test]
@@ -194,16 +200,16 @@ async fn field_catalog_queries_recent_indices_with_api_key() {
         .await;
 
     let result = h
-        .call_tool("get_field_catalog", json!({ "protocol": "alert" }))
+        .call_tool("get_field_catalog", json!({ "dataset": "alert" }))
         .await;
     assert_ne!(result["isError"], true, "{result}");
     let text = tool_text(&result);
     assert!(text.contains("近 7 天有資料的 1 個索引"), "{text}");
     assert!(
-        text.contains("| alert.signature_id | long | ✓ | ✓ |"),
+        text.contains("| alert.signature_id | long | ✓ | ✓ | 規則編號（SID） |"),
         "{text}"
     );
-    assert!(text.contains("| src_ip | ip | ✓ | ✓ |"), "{text}");
+    assert!(text.contains("| src_ip | ip | ✓ | ✓ | 來源 IP"), "{text}");
     assert!(
         !text.contains("_index"),
         "metadata fields must be hidden: {text}"
@@ -232,7 +238,7 @@ async fn field_catalog_falls_back_and_warns_when_time_filter_matches_nothing() {
     let result = h
         .call_tool(
             "get_field_catalog",
-            json!({ "protocol": "HTTP", "field_pattern": "src_*" }),
+            json!({ "dataset": "HTTP", "field_pattern": "src_*" }),
         )
         .await;
     let text = tool_text(&result);
@@ -241,10 +247,10 @@ async fn field_catalog_falls_back_and_warns_when_time_filter_matches_nothing() {
 }
 
 #[tokio::test]
-async fn field_catalog_rejects_unknown_protocol_without_calling_es() {
+async fn field_catalog_rejects_unknown_dataset_without_calling_es() {
     let h = start().await;
     let result = h
-        .call_tool("get_field_catalog", json!({ "protocol": "dns" }))
+        .call_tool("get_field_catalog", json!({ "dataset": "dns" }))
         .await;
     assert_eq!(result["isError"], true);
     assert!(tool_text(&result).contains("alert, http, ike, mail, sip"));
@@ -264,7 +270,7 @@ async fn field_catalog_surfaces_elasticsearch_errors_to_the_model() {
         .await;
 
     let result = h
-        .call_tool("get_field_catalog", json!({ "protocol": "sip" }))
+        .call_tool("get_field_catalog", json!({ "dataset": "sip" }))
         .await;
     assert_eq!(result["isError"], true);
     let text = tool_text(&result);
@@ -314,11 +320,12 @@ async fn lists_all_read_tools() {
     assert_eq!(
         names,
         [
-            "correlate_by_flow",
+            "correlate_by_key",
             "get_field_catalog",
             "inspect_field_values",
-            "pivot_entity_summary",
-            "run_guarded_esql"
+            "list_datasets",
+            "run_guarded_esql",
+            "summarize_by_key"
         ]
     );
 }
@@ -366,7 +373,7 @@ async fn esql_injects_time_filter_and_row_cap_and_wraps_rows() {
         text.contains("| 10.0.0.1 | 1234567890123456789 |"),
         "{text}"
     );
-    assert!(text.contains("UNTRUSTED_LOG_DATA>>>"), "{text}");
+    assert!(text.contains("UNTRUSTED_DATA>>>"), "{text}");
 }
 
 #[tokio::test]
@@ -374,10 +381,6 @@ async fn esql_guardrails_reject_without_calling_es() {
     let h = start().await;
     let cases = [
         (json!({ "query": "FROM *" }), "只能使用"),
-        (
-            json!({ "query": "FROM alert-rollover-* | WHERE source.ip == \"1.1.1.1\"" }),
-            "`source.ip` → `src_ip`",
-        ),
         (
             json!({ "query": "FROM alert-rollover-* | KEEP src_ip", "time_range": "3d" }),
             "改用 STATS",
@@ -400,7 +403,7 @@ async fn esql_guardrails_reject_without_calling_es() {
         (json!({ "query": "FROM alert-rollover-*" }), "KEEP"),
         (
             json!({ "query": "FROM alert-rollover-* | EVAL p = payload | KEEP p" }),
-            "大欄位",
+            "不輸出的欄位",
         ),
         (
             json!({ "query": "FROM alert-rollover-* METADATA _source | KEEP _source" }),
@@ -487,7 +490,7 @@ async fn field_values_checks_field_then_runs_two_queries() {
     let result = h
         .call_tool(
             "inspect_field_values",
-            json!({ "protocol": "alert", "field": "alert.action" }),
+            json!({ "dataset": "alert", "field": "alert.action" }),
         )
         .await;
     let text = tool_text(&result);
@@ -537,7 +540,7 @@ async fn field_values_uses_keyword_subfield_for_text() {
     let result = h
         .call_tool(
             "inspect_field_values",
-            json!({ "protocol": "http", "field": "http.url" }),
+            json!({ "dataset": "http", "field": "http.url" }),
         )
         .await;
     let text = tool_text(&result);
@@ -548,12 +551,12 @@ async fn field_values_uses_keyword_subfield_for_text() {
 }
 
 #[tokio::test]
-async fn field_values_merges_conflicting_types_and_maps_ecs_names() {
+async fn field_values_merges_conflicting_types_and_maps_aliases() {
     let h = start().await;
     let result = h
         .call_tool(
             "inspect_field_values",
-            json!({ "protocol": "alert", "field": "source.ip" }),
+            json!({ "dataset": "alert", "field": "source.ip" }),
         )
         .await;
     assert_eq!(result["isError"], true);
@@ -586,7 +589,7 @@ async fn field_values_merges_conflicting_types_and_maps_ecs_names() {
     let result = h
         .call_tool(
             "inspect_field_values",
-            json!({ "protocol": "alert", "field": "in_iface" }),
+            json!({ "dataset": "alert", "field": "in_iface" }),
         )
         .await;
     let text = tool_text(&result);
@@ -598,7 +601,7 @@ async fn field_values_merges_conflicting_types_and_maps_ecs_names() {
 }
 
 #[tokio::test]
-async fn correlate_sends_flow_id_as_exact_parameter_and_merges_timeline() {
+async fn correlate_sends_long_ids_as_exact_parameters_and_merges_timeline() {
     let h = start().await;
     for (index, extra) in [("alert", "alert.signature"), ("http", "http.hostname")] {
         Mock::given(method("POST"))
@@ -625,7 +628,13 @@ async fn correlate_sends_flow_id_as_exact_parameter_and_merges_timeline() {
             .await;
     }
     // The 64-bit id must reach ES as an exact integer parameter, not query text.
-    let params: Value = serde_json::from_str(r#"{"params":[1234567890123456789]}"#).unwrap();
+    // The key also goes into the filter, next to the time window.
+    let params: Value = serde_json::from_str(
+        r#"{"params":[1234567890123456789],"filter":{"bool":{"filter":[
+            {"range":{"@timestamp":{"format":"strict_date_optional_time"}}},
+            {"bool":{"should":[{"terms":{"flow_id":[1234567890123456789]}}],"minimum_should_match":1}}]}}}"#,
+    )
+    .unwrap();
     Mock::given(method("POST"))
         .and(path("/_query/async"))
         .and(body_partial_json(params.clone()))
@@ -653,8 +662,8 @@ async fn correlate_sends_flow_id_as_exact_parameter_and_merges_timeline() {
 
     let result = h
         .call_tool(
-            "correlate_by_flow",
-            json!({ "key_type": "flow_id", "keys": ["1234567890123456789"], "time_range": "24h" }),
+            "correlate_by_key",
+            json!({ "key": "flow_id", "values": ["1234567890123456789"], "time_range": "24h" }),
         )
         .await;
     let text = tool_text(&result);
@@ -664,23 +673,29 @@ async fn correlate_sends_flow_id_as_exact_parameter_and_merges_timeline() {
         text.contains("此時間範圍沒有資料：ike；mail；sip"),
         "{text}"
     );
+    assert!(text.contains("| flow_id=1234567890123456789 |"), "{text}");
     let http_at = text.find("http.hostname=victim.example").expect(text);
     let alert_at = text.find("alert.signature=ET SCAN Nmap").expect(text);
     assert!(http_at < alert_at, "timeline is sorted by time: {text}");
 }
 
 #[tokio::test]
-async fn pivot_rejects_bad_entities_without_calling_es() {
+async fn key_tools_reject_bad_values_without_calling_es() {
     let h = start().await;
     for (args, expected) in [
+        (json!({ "key": "ip", "value": "10.0.0.1\" OR true" }), "ip"),
+        (json!({ "key": "email", "value": " " }), "email"),
+        (json!({ "key": "sid", "value": "abc" }), "數字"),
         (
-            json!({ "entity_type": "ip", "value": "10.0.0.1\" OR true" }),
-            "IP",
+            json!({ "key": "nope", "value": "x" }),
+            "可用的關聯鍵：community_id",
         ),
-        (json!({ "entity_type": "email", "value": "a@b@c" }), "信箱"),
-        (json!({ "entity_type": "sid", "value": "abc" }), "SID"),
+        (
+            json!({ "key": "ip", "value": "10.0.0.1", "time_range": "8d" }),
+            "上限 7 天",
+        ),
     ] {
-        let result = h.call_tool("pivot_entity_summary", args.clone()).await;
+        let result = h.call_tool("summarize_by_key", args.clone()).await;
         assert_eq!(result["isError"], true, "{args}");
         assert!(
             tool_text(&result).contains(expected),
@@ -688,5 +703,173 @@ async fn pivot_rejects_bad_entities_without_calling_es() {
             tool_text(&result)
         );
     }
+    for values in [json!([]), json!(vec!["1"; 51])] {
+        let result = h
+            .call_tool(
+                "correlate_by_key",
+                json!({ "key": "sid", "values": values }),
+            )
+            .await;
+        assert!(tool_text(&result).contains("1～50 個值"));
+    }
+    assert!(h.es.received_requests().await.unwrap().is_empty());
+}
+
+async fn tools(h: &Harness) -> Vec<Value> {
+    h.call_ok(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }))
+        .await["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+#[tokio::test]
+async fn schemas_and_descriptions_come_from_the_configuration() {
+    let config =
+        format!("{ORDERS}limits: {{ max_rows: 50, default_rows: 5, stats_max_window: 3d }}\n");
+    let h = start_with(&config).await;
+    let tools = tools(&h).await;
+    let schema = |name: &str| {
+        let tool = tools.iter().find(|t| t["name"] == name).unwrap();
+        tool["inputSchema"]["properties"].clone()
+    };
+    let datasets = json!(["orders", "products", "shipments"]);
+    let keys = json!(["client_ip", "order_id", "sku"]);
+    assert_eq!(schema("get_field_catalog")["dataset"]["enum"], datasets);
+    assert_eq!(schema("inspect_field_values")["dataset"]["enum"], datasets);
+    assert_eq!(schema("correlate_by_key")["key"]["enum"], keys);
+    assert_eq!(
+        schema("correlate_by_key")["datasets"]["items"]["enum"],
+        datasets
+    );
+    assert_eq!(schema("summarize_by_key")["key"]["enum"], keys);
+    assert_eq!(schema("run_guarded_esql")["max_rows"]["maximum"], 50);
+    assert_eq!(schema("list_datasets"), json!({}));
+
+    let text = serde_json::to_string(&tools).unwrap();
+    for expected in [
+        "orders-*、products、shipments-*",
+        "FROM orders-* | STATS c = COUNT(*) BY status",
+        "STATS 3 天",
+        "預設回傳 5 列（max_rows 上限 50）",
+        "sku（商品編號）",
+    ] {
+        assert!(text.contains(expected), "{expected}: {text}");
+    }
+    let lower = text.to_lowercase();
+    for word in [
+        "suricata",
+        "eve",
+        "src_ip",
+        "flow_id",
+        "alert",
+        "{index}",
+        "{field}",
+        "{keys}",
+        "{datasets}",
+    ] {
+        assert!(!lower.contains(word), "{word}: {text}");
+    }
+}
+
+#[tokio::test]
+async fn key_tools_are_left_out_without_keys() {
+    let h = start_with("instructions: 我的說明\ndatasets: { logs: { index: \"logs-x-*\" } }").await;
+    let tools = tools(&h).await;
+    assert_eq!(tools.len(), 4);
+    let result = h.call_tool("list_datasets", json!({})).await;
+    assert!(tool_text(&result).contains("沒有設定關聯鍵"));
+    let reply = h
+        .call_ok(json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": { "protocolVersion": "2025-06-18", "capabilities": {},
+                        "clientInfo": { "name": "test", "version": "1.0" } }
+        }))
+        .await;
+    let text = reply["result"]["instructions"].as_str().unwrap();
+    assert!(text.starts_with("我的說明"), "{text}");
+    for rule in ["list_datasets", "UNTRUSTED_DATA"] {
+        assert!(text.contains(rule), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn datasets_without_a_time_field_send_no_filter() {
+    let h = start_with(ORDERS).await;
+    Mock::given(method("GET"))
+        .and(path("/products/_field_caps"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "indices": ["products"],
+            "fields": {
+                "sku": { "keyword": { "type": "keyword", "searchable": true, "aggregatable": true } },
+                "price": { "double": { "type": "double", "searchable": true, "aggregatable": true } }
+            }
+        })))
+        .mount(&h.es)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/_query/async"))
+        .respond_with(esql_reply(
+            json!([{ "name": "sku", "type": "keyword" }]),
+            json!([["A-1"]]),
+        ))
+        .mount(&h.es)
+        .await;
+
+    let query = json!({ "query": "FROM products | KEEP sku", "time_range": "900d" });
+    let result = h.call_tool("run_guarded_esql", query).await;
+    let text = tool_text(&result);
+    assert_ne!(result["isError"], true, "{text}");
+    assert!(text.contains("沒有時間欄位，已忽略時間參數"), "{text}");
+
+    let result = h
+        .call_tool("get_field_catalog", json!({ "dataset": "products" }))
+        .await;
+    let text = tool_text(&result);
+    assert!(
+        text.contains("不存在的欄位（不要使用）：category、name"),
+        "{text}"
+    );
+    assert!(
+        text.contains("| price | double | ✓ | ✓ | 定價（新台幣） |"),
+        "{text}"
+    );
+
+    for request in h.es.received_requests().await.unwrap() {
+        let body = String::from_utf8_lossy(&request.body).into_owned();
+        assert!(!body.contains("filter"), "{body}");
+    }
+
+    // The type check uses the mapping read (once) above.
+    let query = json!({ "query": "FROM products | WHERE price > \"5\" | KEEP sku" });
+    let result = h.call_tool("run_guarded_esql", query).await;
+    assert!(
+        tool_text(&result).contains("`price` 是數字欄位（double）"),
+        "{result}"
+    );
+    let requests = h.es.received_requests().await.unwrap();
+    let caps = requests
+        .iter()
+        .filter(|r| r.url.path().ends_with("_field_caps"));
+    assert_eq!(
+        caps.count(),
+        2,
+        "one for the type cache, one for get_field_catalog"
+    );
+}
+
+#[tokio::test]
+async fn hidden_fields_and_mixed_time_fields_are_refused() {
+    let h = start_with(ORDERS).await;
+    let result = h
+        .call_tool(
+            "inspect_field_values",
+            json!({ "dataset": "orders", "field": "payment_token" }),
+        )
+        .await;
+    assert!(tool_text(&result).contains("不輸出的欄位"), "{result}");
+    let query = json!({ "query": "FROM orders-*, shipments-* | STATS c = COUNT(*)" });
+    let result = h.call_tool("run_guarded_esql", query).await;
+    assert!(tool_text(&result).contains("相同的時間欄位"), "{result}");
     assert!(h.es.received_requests().await.unwrap().is_empty());
 }

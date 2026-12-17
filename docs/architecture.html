@@ -107,13 +107,14 @@
         <text x="655" y="311" font-weight="600">stdio 模式</text>
         <text x="655" y="330" font-size="12" class="muted">client 本機 docker run -i --rm</text>
         <rect x="640" y="350" width="220" height="166" rx="8" fill="var(--panel)" stroke="var(--line)"/>
-        <text x="655" y="372" font-weight="600">5 個唯讀工具</text>
-        <text x="655" y="394" font-size="12">get_field_catalog</text>
-        <text x="655" y="413" font-size="12">inspect_field_values</text>
-        <text x="655" y="432" font-size="12">run_guarded_esql</text>
-        <text x="655" y="451" font-size="12">pivot_entity_summary</text>
-        <text x="655" y="470" font-size="12">correlate_by_flow</text>
-        <text x="655" y="498" font-size="12" class="muted">護欄：白名單、時間窗、列數上限</text>
+        <text x="655" y="372" font-weight="600">6 個唯讀工具</text>
+        <text x="655" y="391" font-size="12">list_datasets</text>
+        <text x="655" y="408" font-size="12">get_field_catalog</text>
+        <text x="655" y="425" font-size="12">inspect_field_values</text>
+        <text x="655" y="442" font-size="12">run_guarded_esql</text>
+        <text x="655" y="459" font-size="12">correlate_by_key</text>
+        <text x="655" y="476" font-size="12">summarize_by_key</text>
+        <text x="655" y="502" font-size="12" class="muted">護欄：白名單、時間窗、列數上限</text>
       </g>
 
       <!-- Elasticsearch -->
@@ -121,14 +122,12 @@
       <text x="1010" y="220" text-anchor="middle" font-size="15" font-weight="700">Elasticsearch</text>
       <text x="1010" y="240" text-anchor="middle" font-size="12" class="muted">9.4.2，Basic</text>
       <g font-size="12" text-anchor="middle">
-        <rect x="955" y="262" width="110" height="32" rx="6" fill="var(--panel)" stroke="var(--line)"/><text x="1010" y="283">alert-rollover-*</text>
-        <rect x="955" y="302" width="110" height="32" rx="6" fill="var(--panel)" stroke="var(--line)"/><text x="1010" y="323">http-rollover-*</text>
-        <rect x="955" y="342" width="110" height="32" rx="6" fill="var(--panel)" stroke="var(--line)"/><text x="1010" y="363">mail-rollover-*</text>
-        <rect x="955" y="382" width="110" height="32" rx="6" fill="var(--panel)" stroke="var(--line)"/><text x="1010" y="403">sip-rollover-*</text>
-        <rect x="955" y="422" width="110" height="32" rx="6" fill="var(--panel)" stroke="var(--line)"/><text x="1010" y="443">ike-rollover-*</text>
+        <rect x="955" y="282" width="110" height="32" rx="6" fill="var(--panel)" stroke="var(--line)"/><text x="1010" y="303">資料集 A</text>
+        <rect x="955" y="332" width="110" height="32" rx="6" fill="var(--panel)" stroke="var(--line)"/><text x="1010" y="353">資料集 B</text>
+        <rect x="955" y="382" width="110" height="32" rx="6" fill="var(--panel)" stroke="var(--line)"/><text x="1010" y="403">⋯</text>
       </g>
-      <text x="1010" y="484" text-anchor="middle" font-size="12" class="muted">Suricata 8</text>
-      <text x="1010" y="502" text-anchor="middle" font-size="12" class="muted">原生 EVE 欄位</text>
+      <text x="1010" y="484" text-anchor="middle" font-size="12" class="muted">索引與欄位說明</text>
+      <text x="1010" y="502" text-anchor="middle" font-size="12" class="muted">寫在 datasets.yaml</text>
 
       <!-- 連線 -->
       <g stroke="var(--muted)" stroke-width="1.6" fill="none">
@@ -159,12 +158,12 @@
 
   <h2>一次查詢怎麼跑</h2>
   <ol class="steps">
-    <li style="--c: var(--client)"><div><b>分析人員提問</b><small>例：「分析 203.0.113.10 過去 24 小時在各協定的活動」</small></div></li>
-    <li style="--c: var(--client)"><div><b>client 把問題交給模型</b><small>一併附上各 Skill 的描述與 es-mcp 5 個工具的說明</small></div></li>
-    <li style="--c: var(--model)"><div><b>模型選用符合描述的 pipeline</b><small>載入後依第一步呼叫 <code>pivot_entity_summary</code>，看這個 IP 在哪些協定有事件</small></div></li>
+    <li style="--c: var(--client)"><div><b>分析人員提問</b><small>以 examples/suricata 為例：「分析 203.0.113.10 過去 24 小時在各協定的活動」</small></div></li>
+    <li style="--c: var(--client)"><div><b>client 把問題交給模型</b><small>一併附上各 Skill 的描述與 es-mcp 6 個工具的說明</small></div></li>
+    <li style="--c: var(--model)"><div><b>模型選用符合描述的 pipeline</b><small>載入後依第一步呼叫 <code>summarize_by_key</code>，看這個 IP 在哪些協定有事件</small></div></li>
     <li style="--c: var(--mcp)"><div><b>es-mcp 檢查後查詢</b><small>確認 client 身分、檢查查詢、加上時間窗與列數上限，以唯讀 API key 經 HTTPS 查 Elasticsearch</small></div></li>
-    <li style="--c: var(--mcp)"><div><b>結果整理後回傳</b><small>超過上限截斷並註明；log 內容跳脫後標記為不可信資料，避免被當成指令</small></div></li>
-    <li style="--c: var(--model)"><div><b>模型繼續下一步</b><small><code>run_guarded_esql</code> 取明細，再用 <code>correlate_by_flow</code> 依連線串成時間軸；查詢被拒時依提示修正重試</small></div></li>
+    <li style="--c: var(--mcp)"><div><b>結果整理後回傳</b><small>超過上限截斷並註明；資料內容跳脫後標記為不可信資料，避免被當成指令</small></div></li>
+    <li style="--c: var(--model)"><div><b>模型繼續下一步</b><small><code>run_guarded_esql</code> 取明細，再用 <code>correlate_by_key</code> 依連線串成時間軸；查詢被拒時依提示修正重試</small></div></li>
     <li style="--c: var(--client)"><div><b>輸出報告</b><small>依 pipeline 的輸出格式：時間軸、告警、結論與查詢範圍</small></div></li>
   </ol>
 
@@ -184,8 +183,8 @@
       <h3>離線端</h3>
       <ol>
         <li>解開 tar，<code>docker load</code> 載入映像，<code>git clone</code> 取回 repo</li>
-        <li>在 Kibana 建立唯讀 API key</li>
-        <li><code>verify-offline.sh</code> 驗證檔案、映像、連線、權限、es-mcp 與模型</li>
+        <li>在 Kibana 建立唯讀 API key，撰寫 <code>datasets.yaml</code></li>
+        <li><code>verify-offline.sh</code> 驗證檔案、映像、連線、權限、資料集、es-mcp 與模型</li>
         <li>啟動 es-mcp：單機 compose 或 K8s</li>
         <li>設定 client，匯入 Skill，開始分析</li>
       </ol>
@@ -207,6 +206,7 @@
   <table>
     <tr><th>部分</th><th>負責</th><th>不負責</th></tr>
     <tr><td><span class="tag" style="--c: var(--mcp); --b: var(--mcp-bg)">es-mcp</span></td><td>能查哪些索引、查詢是否安全、輸出大小、稽核紀錄</td><td>分析邏輯</td></tr>
+    <tr><td><span class="tag" style="--c: var(--mcp); --b: var(--mcp-bg)">datasets.yaml</span></td><td>有哪些資料集、欄位的意思、關聯鍵、上限</td><td>ES 的權限（由 API key 決定）</td></tr>
     <tr><td><span class="tag" style="--c: var(--know); --b: var(--know-bg)">通用 Skill</span></td><td>通用查詢技巧：先看欄位、ES|QL 寫法、時間範圍、錯誤重試</td><td>特定協定或資安知識</td></tr>
     <tr><td><span class="tag" style="--c: var(--know); --b: var(--know-bg)">pipeline Skill</span></td><td>特定分析任務：輸入、步驟、工具順序、輸出格式、資料注意事項</td><td>能否查到資料（由 es-mcp 決定）</td></tr>
     <tr><td><span class="tag" style="--c: var(--model); --b: var(--model-bg)">模型</span></td><td>理解問題、選工具、寫 ES|QL、整理報告</td><td>直接連 Elasticsearch</td></tr>

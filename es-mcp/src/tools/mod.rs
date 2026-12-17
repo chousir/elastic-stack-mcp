@@ -2,15 +2,18 @@
 
 pub mod catalog;
 pub mod correlation;
+pub mod datasets;
 pub mod esql;
+mod key_match;
 pub mod values;
 
 use serde_json::Value;
 
 use crate::{
-    config::{Catalog, ProtocolDef},
+    config::{Catalog, DatasetDef},
     es_client::EsError,
     esql_guard::Rejection,
+    timewin::{TimeWindow, WindowArgs},
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -47,19 +50,38 @@ pub struct ToolOutput {
     pub rows: usize,
 }
 
-/// Looks up a protocol by (case-insensitive) name.
-pub fn protocol<'a>(
+/// Looks up a dataset by (case-insensitive) name.
+pub fn dataset<'a>(
     catalog: &'a Catalog,
     name: &str,
-) -> Result<(String, &'a ProtocolDef), ToolError> {
+) -> Result<(String, &'a DatasetDef), ToolError> {
     let key = name.trim().to_ascii_lowercase();
-    match catalog.protocols.get(&key) {
+    match catalog.datasets.get(&key) {
         Some(def) => Ok((key, def)),
         None => Err(ToolError::invalid(format!(
-            "未知的協定 `{name}`。可用的協定：{}",
-            catalog.protocol_names()
+            "未知的資料集 `{name}`。可用的資料集：{}",
+            catalog.dataset_names()
         ))),
     }
+}
+
+/// Time window for aggregating tools (STATS default and limit).
+pub fn stats_window(
+    catalog: &Catalog,
+    args: &WindowArgs<'_>,
+    now: jiff::Timestamp,
+) -> Result<TimeWindow, ToolError> {
+    let limits = &catalog.limits;
+    TimeWindow::resolve(
+        args,
+        limits.default_stats_window,
+        limits.stats_max_window,
+        now,
+    )
+    .map_err(|message| ToolError::Rejected {
+        rule: "time_window",
+        message,
+    })
 }
 
 /// Field names a tool may interpolate into ES|QL (inside backticks).
@@ -91,7 +113,7 @@ pub fn warnings_note(warnings: &[String]) -> String {
     out
 }
 
-/// Text form of one ES|QL value. Integers keep full precision (e.g. `flow_id`),
+/// Text form of one ES|QL value. Integers keep full precision (64-bit ids),
 /// multi-valued fields are joined.
 pub fn cell_text(value: &Value) -> String {
     match value {

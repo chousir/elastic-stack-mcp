@@ -72,6 +72,23 @@ pub struct WindowArgs<'a> {
     pub time_to: Option<&'a str>,
 }
 
+impl WindowArgs<'_> {
+    fn is_given(&self) -> bool {
+        [self.time_range, self.time_from, self.time_to]
+            .into_iter()
+            .any(|a| nonempty(a).is_some())
+    }
+
+    /// Output note for data without a time field, where these are ignored.
+    pub fn ignored_note(&self) -> &'static str {
+        if self.is_given() {
+            "沒有時間欄位，已忽略時間參數"
+        } else {
+            "沒有時間欄位，未套用時間範圍"
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TimeWindow {
     pub from: Timestamp,

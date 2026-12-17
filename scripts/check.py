@@ -11,7 +11,9 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 SKIP_DIRS = {".git", "target", "packages", "node_modules"}
 TEXT_SUFFIXES = {".md", ".html", ".rs", ".sh", ".py", ".yaml", ".yml", ".json", ".toml", ""}
 SKILL_MAX_LINES = 150
-REMOVED_PATHS = [r"soc-skills", r"soc-(?:data-catalog|esql-patterns|alert-triage|protocol-hunting)", r"(?<![\w-])eval/", r"mini-eval", r"suricata_ai_agent_elasticsearch", r"(?<![\w-])pipelines/", r"config\.stdio\.yaml"]
+REMOVED_PATHS = [r"soc-skills", r"soc-(?:data-catalog|esql-patterns|alert-triage|protocol-hunting)", r"(?<![\w-])eval/", r"mini-eval", r"suricata_ai_agent_elasticsearch", r"(?<![\w-])pipelines/", r"config\.stdio\.yaml",
+                 r"protocols\.yaml", r"soc-analyst", r"soc[-_]es(?!-http)(?![\w-]*:?\s*# CHANGE)", r"correlate_by_flow", r"pivot_entity_summary", r"UNTRUSTED_LOG_DATA"]
+SRC_FORBIDDEN = re.compile(r"suricata|src_ip|dest_ip|flow_id|community_id|signature_id|alert-rollover|\beve\b|\bsoc\b", re.I)
 PIPELINE_PREFIX = "pipeline-"
 MIN_CONTEXT = 65536
 SETUP_FIELDS = ["執行位置", "可由誰執行", "需要的權限", "指令", "預期結果", "驗證", "失敗時"]
@@ -21,7 +23,7 @@ GENERIC_SKILL_FORBIDDEN = [
     "soc", "siem", "ids", "ips", "ioc", "malware", "phishing", "exploit", "attack", "attacker", "threat",
     "告警", "攻擊", "威脅", "資安", "惡意", "入侵", "釣魚", "漏洞", "獵捕", "分流",
 ]
-TOOL_NAME = re.compile(r"^(?:get|run|inspect|correlate|pivot|list|search|query|create|update|delete)_[a-z_]+$")
+TOOL_NAME = re.compile(r"^(?:get|run|inspect|correlate|summarize|pivot|list|search|query|create|update|delete)_[a-z_]+$")
 INSECURE = [
     (re.compile(r"ES_MCP_ALLOW_INSECURE_HTTP"), "ES_MCP_ALLOW_INSECURE_HTTP"),
     (re.compile(r"\bcurl\b[^\n]*\s(?:-k|--insecure)\b"), "curl -k/--insecure"),
@@ -159,6 +161,20 @@ def check_markdown_paths() -> None:
                 errors.append(f"{rel(path)}: 路徑 `{token}` 不存在")
 
 
+def check_src_is_generic() -> None:
+    for path in sorted((ROOT / "es-mcp/src").rglob("*.rs")):
+        code = path.read_text(encoding="utf-8").split("#[cfg(test)]\nmod tests", 1)[0]
+        for n, line in enumerate(code.splitlines(), 1):
+            for word in sorted(set(SRC_FORBIDDEN.findall(line))):
+                errors.append(f"{rel(path)}:{n}: 程式不得綁定特定資料，出現 `{word}`")
+
+
+def check_generic_words(name: str, text: str) -> None:
+    for word in GENERIC_SKILL_FORBIDDEN:
+        if re.search(rf"(?<![\w-]){re.escape(word)}(?![\w-])", text.lower()):
+            errors.append(f"{name}: 通用內容不得包含協定或資安關鍵字 `{word}`")
+
+
 def frontmatter(text: str) -> dict[str, str]:
     m = re.match(r"---\n(.*?)\n---\n", text, re.S)
     if not m:
@@ -169,15 +185,17 @@ def frontmatter(text: str) -> dict[str, str]:
 
 def check_skills() -> None:
     tools = registered_tools()
-    skills = sorted((ROOT / "skills").glob("*/SKILL.md"))
+    folders = [ROOT / "skills", *sorted((ROOT / "examples").glob("*/skills"))]
+    skills = [p for folder in folders for p in sorted(folder.glob("*/SKILL.md"))]
     names = {p.parent.name for p in skills}
-    for d in (ROOT / "skills").iterdir():
-        if d.is_dir() and d.name not in names:
+    if len(names) != len(skills):
+        errors.append("skills/ 與 examples/*/skills/ 的 Skill 名稱重複")
+    for d in (d for folder in folders for d in folder.iterdir()):
+        if d.is_dir() and not (d / "SKILL.md").is_file():
             errors.append(f"{rel(d)}: 缺少 SKILL.md")
-    for kind, found in (("通用 Skill", [n for n in names if not n.startswith(PIPELINE_PREFIX)]),
-                        ("pipeline Skill", [n for n in names if n.startswith(PIPELINE_PREFIX)])):
-        if not found:
-            errors.append(f"skills/: 沒有任何{kind}")
+    for skill_md in skills:
+        if (skill_md.parent.parent == ROOT / "skills") == skill_md.parent.name.startswith(PIPELINE_PREFIX):
+            errors.append(f"{rel(skill_md)}: skills/ 只放通用 Skill，pipeline 放在 examples/<名稱>/skills/")
     descriptions: dict[str, str] = {}
     for skill_md in skills:
         name, folder = rel(skill_md), skill_md.parent.name
@@ -201,11 +219,10 @@ def check_skills() -> None:
         if folder.startswith(PIPELINE_PREFIX):
             check_pipeline(name, text, tools, names)
             continue
-        lower = text.lower()
-        for word in GENERIC_SKILL_FORBIDDEN:
-            if re.search(rf"(?<![\w-]){re.escape(word)}(?![\w-])", lower):
-                errors.append(f"{name}: 通用 Skill 不得包含協定或資安關鍵字 `{word}`")
-    for path in sorted((ROOT / "skills").rglob("*.md")):
+        check_generic_words(name, text)
+    for agent in sorted((ROOT / "clients/opencode/.opencode/agents").glob("*.md")):
+        check_generic_words(rel(agent), agent.read_text(encoding="utf-8"))
+    for path in sorted(p for folder in folders for p in folder.rglob("*.md")):
         for token in set(re.findall(r"`([a-z_]+)`", path.read_text(encoding="utf-8"))):
             if TOOL_NAME.match(token) and token not in tools:
                 errors.append(f"{rel(path)}: 工具 `{token}` 不存在（es-mcp 註冊的工具：{', '.join(sorted(tools))}）")
@@ -283,7 +300,7 @@ def check_setup() -> None:
     flags = script_flags("scripts/verify-offline.sh")
     for block in [*fenced_blocks(text), *re.findall(r"`([^`\n]+)`", outside_fences(text))]:
         joined = re.sub(r"\\\n\s*", " ", block)
-        for path in re.findall(r"(?:\$REPO/|(?<![\w./$-]))((?:es-mcp|clients|skills|scripts|docs)/[\w./-]+)", joined):
+        for path in re.findall(r"(?:\$REPO/|(?<![\w./$-]))((?:es-mcp|clients|skills|examples|scripts|docs)/[\w./-]+)", joined):
             if not (ROOT / path).exists():
                 errors.append(f"{name}: 路徑 `{path}` 不存在")
         for line in joined.splitlines():
@@ -327,7 +344,7 @@ def check_no_insecure_tls() -> None:
 
 
 for check in (check_dependencies_documented, check_env_documented, check_versions, check_removed_paths,
-              check_markdown_paths, check_skills, check_client_templates, check_compose, check_setup, check_no_insecure_tls):
+              check_markdown_paths, check_src_is_generic, check_skills, check_client_templates, check_compose, check_setup, check_no_insecure_tls):
     check()
 if errors:
     print("scripts/check.py 發現問題：", *errors, sep="\n  - ", file=sys.stderr)

@@ -35,7 +35,7 @@ impl Server {
             .env("ES_MCP_ALLOW_INSECURE_HTTP", "true")
             .env(
                 "ES_MCP_CONFIG_DIR",
-                concat!(env!("CARGO_MANIFEST_DIR"), "/config"),
+                concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/suricata"),
             )
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -141,18 +141,19 @@ fn stdio_serves_tools_with_json_rpc_only_on_stdout() {
     assert_eq!(
         names,
         [
-            "correlate_by_flow",
+            "correlate_by_key",
             "get_field_catalog",
             "inspect_field_values",
-            "pivot_entity_summary",
-            "run_guarded_esql"
+            "list_datasets",
+            "run_guarded_esql",
+            "summarize_by_key"
         ]
     );
 
     let call = server.request(
         3,
         "tools/call",
-        json!({ "name": "get_field_catalog", "arguments": { "protocol": "alert" } }),
+        json!({ "name": "get_field_catalog", "arguments": { "dataset": "alert" } }),
     );
     let result = &call["result"];
     assert_ne!(result["isError"], true, "{call}");
@@ -185,4 +186,33 @@ fn stdio_rejects_bad_client_name() {
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
     assert!(String::from_utf8_lossy(&output.stderr).contains("ES_MCP_CLIENT_NAME"));
+}
+
+#[test]
+fn startup_fails_without_datasets_yaml() {
+    let output = Command::new(env!("CARGO_BIN_EXE_es-mcp"))
+        .env_clear()
+        .env("ES_MCP_TRANSPORT", "stdio")
+        .env("ES_MCP_CONFIG_DIR", "/nonexistent")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("請掛載 datasets.yaml"), "{stderr}");
+}
+
+#[test]
+fn check_datasets_offline_needs_no_elasticsearch() {
+    let output = Command::new(env!("CARGO_BIN_EXE_es-mcp"))
+        .args(["check-datasets", "--offline"])
+        .env_clear()
+        .env(
+            "ES_MCP_CONFIG_DIR",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/orders"),
+        )
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(summary["datasets"]["orders"]["time_field"], "ordered_at");
 }

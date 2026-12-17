@@ -1,5 +1,5 @@
 # End-to-end test: a real Elasticsearch 9.4.2 (Basic license, security on)
-# plus the es-mcp test image running tests/e2e.rs against it.
+# plus the es-mcp test image running tests/e2e_*.rs against it.
 # Run with: scripts/dev.sh e2e
 name: es-mcp-e2e
 
@@ -28,7 +28,4 @@ services:
     environment:
       ES_E2E_URL: http://elasticsearch:9200
       ES_E2E_PASSWORD: e2e-elastic-password
-      ESQL_DOCS_DIR: /skills
-    volumes:
-      - ../../skills:/skills:ro
-    command: ["cargo", "test", "--offline", "--locked", "--test", "e2e", "--", "--nocapture", "--test-threads=1"]
+    command: ["cargo", "test", "--offline", "--locked", "--test", "e2e_suricata", "--test", "e2e_orders", "--", "--nocapture", "--test-threads=1"]

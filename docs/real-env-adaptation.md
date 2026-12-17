@@ -1,64 +1,87 @@
-# 接上真實叢集
+# 建立 datasets.yaml
 
-確認真實叢集的索引、時間欄位、mapping 與資料量，調整 `es-mcp/config/protocols.yaml` 與 `skills/pipeline-*`。API key、部署與 client 設定見 [setup.md](setup.md)。
+把自己的索引接上 es-mcp：產生草稿 → 補欄位說明 → 定義關聯鍵 → 撰寫 pipeline Skill → 驗證。API key 的索引要先包含這些 pattern，見 [setup.md](setup.md) 的 B1～B3；指令中的變數與 `verify` 也在該文件。每個鍵的意義見 [es-mcp/README.md](../es-mcp/README.md) 的「datasets.yaml」。
 
-> 不要把 `es-mcp/scripts/dev.sh e2e` 或 `es-mcp/tests/e2e.rs` 指向真實叢集：e2e 會刪除並重建索引與 index template。
+> 不要把 `es-mcp/scripts/dev.sh e2e` 指向真實叢集：e2e 會刪除並重建索引與 index template。
 
-以下查詢在 Kibana Dev Tools 以 `es-mcp-reader` 執行；第 1 節需要管理員。
+## 1. 產生草稿
 
-## 1. 叢集與索引
+每個資料集執行一次，從索引的 mapping 產生：
 
-```console
-GET /
-GET _license
-GET _cat/indices/alert-rollover-*,http-rollover-*,mail-rollover-*,sip-rollover-*,ike-rollover-*?v&s=index&h=index,docs.count,store.size,creation.date.string
+```bash
+docker run --rm -v "$ES_MCP_SECRETS_DIR/es-api-key:/run/secrets/es-api-key:ro" \
+  -e ES_API_KEY_FILE=/run/secrets/es-api-key -e ES_URL="$ES_URL" \
+  es-mcp:dev init-dataset --name fw --index "fw-logs-*" > fw.yaml
 ```
 
-- 版本 9.4.2，`license.type` 是 `basic`。
-- 5 個 pattern 都有索引。命名不同時改 `protocols.yaml` 的 `index_pattern`（單一本地 pattern，小寫英數字與 `- _ .`，結尾可加 `*`），
-  同步修改 [setup.md](setup.md) 中 role 與 API key 的 `names`、`scripts/verify-offline.sh` 第 4 步的 pattern，以及 pipeline 中的 `FROM`。
-- 記下每個 pattern 每天的筆數與大小，第 5 節會用到。
+草稿可以直接啟動 es-mcp。多個資料集時，把各檔 `datasets:` 底下的內容合併到同一份 `$ES_MCP_DATASETS`。
 
-## 2. 時間欄位
+- 一個資料集是一組欄位相同的索引；欄位不同的索引分成不同資料集。
+- 草稿有多個 `date` 欄位時，註解會列出候選；選事件發生的時間，不選寫入時間。
+- 主檔類（商品、人員、資產）沒有事件時間，省略 `time_field`。
 
-```console
-GET alert-rollover-*/_field_caps?fields=@timestamp,timestamp
+## 2. 補欄位說明
+
+模型只靠說明判斷欄位意思。優先寫：
+
+| 欄位 | 說明寫什麼 |
+| :--- | :--- |
+| 代碼、列舉值 | 每個值的意思，例如 `1 最嚴重` |
+| 數字 | 單位，例如 `毫秒`、`新台幣` |
+| 方向或角色會混淆的欄位 | 誰是發起端、何時相反 |
+| 編號 | 在什麼範圍內唯一 |
+| 多值欄位 | 標明多值 |
+
+實際值用 `inspect_field_values` 確認。接著設定：
+
+- `hidden_fields`：單筆很大或不應回傳的欄位。
+- `summary_fields`：時間軸上一眼看懂一筆資料所需的欄位。
+- `top_fields`：最能描述一組資料的 1～2 個欄位，型別要可聚合（keyword、數字、ip）。
+- `field_aliases`：模型常寫錯的名稱，例如把 ECS 的 `source.ip` 對到 `src_ip`。稽核 log 中反覆出現的不存在欄位可以加進來。
+
+## 3. 定義關聯鍵
+
+同一個值出現在不同資料集、欄位名稱不同時，定義成一個 key：
+
+```yaml
+keys:
+  sku:
+    description: 商品編號
+    type: keyword
+    fields: { orders: [items.sku], shipments: [sku], products: [sku] }
+```
+
+| `type` | 適用 | 值的檢查 |
+| :--- | :--- | :--- |
+| `ip` | IP 位址 | 位址；`summarize_by_key` 可用 CIDR |
+| `number` | 編號、數值 | 數字。欄位在某些索引是 keyword 也能比對 |
+| `keyword` | 其他字串 | 完整比對，區分大小寫 |
+
+欄位要有索引（`get_field_catalog` 的「可搜尋」為 ✓）。text 欄位改用 `.keyword` 子欄位。
+
+## 4. 撰寫 pipeline Skill
+
+固定的分析工作寫成 `pipeline-<名稱>/SKILL.md`，格式見 [skills/README.md](../skills/README.md)，範例見 [pipeline-ip-cross-protocol](../examples/suricata/skills/pipeline-ip-cross-protocol/SKILL.md)。領域知識與資料陷阱寫在這裡，不寫進通用 Skill。
+
+## 5. 驗證
+
+```bash
+verify --steps 4-5 --datasets "$ES_MCP_DATASETS" --es-url "$ES_URL" --api-key-file "$ES_MCP_SECRETS_DIR/es-api-key" ${ES_CA:+--ca "$ES_CA"}
 ```
 
 | 結果 | 處理 |
 | :--- | :--- |
-| `@timestamp` 是 `date` 且有值 | 不用改 |
-| 只有 `timestamp` 是 `date` | `protocols.yaml` 改 `time_field: "timestamp"`，並替換 pipeline 中的 `@timestamp` |
+| `第 N 行，…` | 設定錯誤，依訊息修改該行 |
+| 找不到符合的索引、沒有資料 | `index` 寫錯，或 API key 沒有包含該 pattern |
+| `time_field` 不存在或不是 date | 換成 date 欄位，或省略 |
+| 警告：不存在的欄位 | 改名或刪除；工具會略過，但資訊會缺漏 |
 
-`get_field_catalog` 出現「近 7 天內找不到有資料的索引」警告，表示 `time_field` 設錯。
+修改 `datasets.yaml` 後要重新啟動 es-mcp（HTTP：setup.md 的 C1 或 C2；stdio：重開 client）。
 
-## 3. mapping 與實際值
-
-```console
-GET alert-rollover-*/_field_caps?fields=*&include_empty_fields=false
-GET http-rollover-*/_mapping/field/http.url*,http.http_user_agent*
-```
-
-比對以下項目，結果反映到 `protocols.yaml` 與 pipeline：
-
-| 項目 | 要找的情況 | 處理 |
-| :--- | :--- | :--- |
-| 欄位是否存在 | pipeline 或 `summary_fields`、`top_fields`、`entity_fields` 用到的欄位不存在 | 刪除或改名（工具會略過不存在的欄位，但資訊會缺漏） |
-| text 或 keyword | `http.url`、`http.http_user_agent` 是否有 `.keyword` | pipeline 的比對寫法 |
-| `ignore_above` | keyword 的 `ignore_above: 256` | 超過長度的值不在 `.keyword` 中；在 pipeline 註明或調高 template |
-| 型別衝突 | 同一欄位在不同索引型別不同（ES\|QL 報 `ambiguities`） | 修正 index template 並等 rollover；過渡期用 `TO_STRING()` |
-| `correlation_keys` | 5 個協定是否都有 `flow_id`、`community_id` | 沒有的協定不會被 `correlate_by_flow` 查詢 |
-| `entity_fields.email` | 值是否含 `<>` | 兩種寫法工具都會比對，確認欄位存在即可 |
-
-實際值用 `inspect_field_values`（`time_range: "7d"`）確認，例如 `alert.action`、`alert.severity`、mail 的 `event_type`（是否只有 `smtp`，需要時更新 `event_types`）。
-`drop_by_default` 加入單筆很大的欄位（`payload`、`packet`、`http.http_response_body`、`files`）。
-
-## 4. 驗證 pipeline 的 ES|QL
-
-啟動 HTTP 模式的 es-mcp 後執行，列出失敗與 0 筆的查詢：
+接著啟動 HTTP 模式的 es-mcp，執行 pipeline 中的所有 ES|QL，列出失敗與 0 筆的查詢：
 
 ```python
-# 用法：python3 -I run_esql_blocks.py <mcp_url> <token 檔> <repo>/skills
+# 用法：python3 -I run_esql_blocks.py <mcp_url> <token 檔> <pipeline Skill 目錄>
 import json, pathlib, sys, urllib.request
 url, token, root = sys.argv[1], pathlib.Path(sys.argv[2]).read_text().strip(), sys.argv[3]
 for md in sorted(pathlib.Path(root).glob("*/SKILL.md")):
@@ -77,11 +100,11 @@ for md in sorted(pathlib.Path(root).glob("*/SKILL.md")):
             print("      ", text[:300])
 ```
 
-FAIL：依錯誤訊息修正欄位或型別。EMPTY：改 `7d` 重跑；仍為 0 筆時，確認是條件值不符，還是環境本來就沒有這類事件。
+FAIL：依錯誤訊息修正欄位或型別。EMPTY：改 `7d` 重跑；仍為 0 筆時，確認是條件值不符，還是本來就沒有這類資料。
 
-## 5. 依資料量調整 `limits`
+## 6. 依資料量調整 `limits`
 
-以 `time_range: "7d"` 執行 pipeline 的總覽查詢與 `pivot_entity_summary`，看稽核 log（stderr，`target=audit`）的 `elapsed_ms`：
+以 `time_range: "7d"` 執行 pipeline 的總覽查詢與 `summarize_by_key`，看稽核 log（stderr，`target=audit`）的 `elapsed_ms`：
 
 | 觀察 | 調整 |
 | :--- | :--- |

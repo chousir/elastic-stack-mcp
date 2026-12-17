@@ -6,29 +6,31 @@ use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{ToolError, ToolOutput, cell_text, protocol, validate_field_name, warnings_note};
+use super::{
+    ToolError, ToolOutput, cell_text, dataset, stats_window, validate_field_name, warnings_note,
+};
 use crate::{
     config::Catalog,
     es_client::{EsClient, EsqlResult, FieldCap},
+    esql_guard::hidden_message,
     formatter::{Table, escape_cell, untrusted_block},
-    timewin::{TimeWindow, WindowArgs},
+    timewin::WindowArgs,
 };
 
 pub const NAME: &str = "inspect_field_values";
 pub const DESCRIPTION: &str = "查某個欄位實際出現的值（Top-N 與筆數），以及資料的總筆數、不同值個數與時間起訖。\
-在 WHERE 條件裡比對某個值之前先用這個工具確認真實的值，不要猜（例如 alert.action、sip.method、ike.exchange_type）。\
+在 WHERE 條件裡比對某個值之前先用這個工具確認真實的值，不要猜。\
 全文（text）欄位會自動改用 .keyword 子欄位或直接統計；欄位在不同索引型別不一致時會轉成字串合併統計，並在結果中註明。\
-時間範圍用 time_range 或 time_from / time_to，預設最近 24 小時，上限 7 天。";
+時間範圍用 time_range 或 time_from / time_to，預設最近 {default_stats}，上限 {stats_max}；資料集沒有時間欄位時忽略。";
 
 const DEFAULT_TOP_N: u8 = 10;
 const MAX_TOP_N: u8 = 30;
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct FieldValuesParams {
-    /// 協定名稱：alert、http、mail、sip、ike
-    #[schemars(extend("enum" = ["alert", "http", "mail", "sip", "ike"]))]
-    pub protocol: String,
-    /// 欄位名稱（EVE 名稱），例如 alert.signature、http.hostname、src_ip
+    /// 資料集名稱，見 list_datasets
+    pub dataset: String,
+    /// 欄位名稱，例如 {field}；由 get_field_catalog 取得
     pub field: String,
     /// 相對時間長度：數字加 m、h、d，例如 1h、24h、7d。與 time_from 擇一。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -52,44 +54,50 @@ pub async fn run(
     params: &FieldValuesParams,
     now: Timestamp,
 ) -> Result<ToolOutput, ToolError> {
-    let (protocol, def) = protocol(catalog, &params.protocol)?;
+    let (dataset, def) = dataset(catalog, &params.dataset)?;
     let field = params.field.trim();
     validate_field_name(field)?;
-    if let Some(eve) = catalog.ecs_aliases.get(field) {
+    if def.hides(field) {
         return Err(ToolError::Rejected {
-            rule: "ecs_field",
-            message: format!("資料是 Suricata 原生 EVE 欄位，不是 ECS。請改用 `{eve}`。"),
+            rule: "hidden_field",
+            message: hidden_message(catalog, field, field),
+        });
+    }
+    let index = &def.index;
+    if let Some(right) = catalog.field_aliases.get(field)
+        && es.field_types(index).await.is_none_or(|t| !t.has(field))
+    {
+        return Err(ToolError::Rejected {
+            rule: "field_alias",
+            message: format!("沒有欄位 `{field}`，請改用 `{right}`。"),
         });
     }
 
     let limits = &catalog.limits;
-    let window = TimeWindow::resolve(
-        &WindowArgs {
-            time_range: params.time_range.as_deref(),
-            time_from: params.time_from.as_deref(),
-            time_to: params.time_to.as_deref(),
-        },
-        limits.default_stats_window,
-        limits.stats_max_window,
-        now,
-    )
-    .map_err(|message| ToolError::Rejected {
-        rule: "time_window",
-        message,
-    })?;
-    let time = &catalog.time_field;
-    let filter = window.es_filter(time);
-    let index = &def.index_pattern;
-    let plan = plan_field(es, index, field, &filter).await?;
+    let args = WindowArgs {
+        time_range: params.time_range.as_deref(),
+        time_from: params.time_from.as_deref(),
+        time_to: params.time_to.as_deref(),
+    };
+    let timed = match &def.time_field {
+        Some(time) => Some((time, stats_window(catalog, &args, now)?)),
+        None => None,
+    };
+    let filter = timed.as_ref().map(|(time, window)| window.es_filter(time));
+    let plan = plan_field(es, index, field, filter.as_ref()).await?;
 
     let top_n = params.top_n.unwrap_or(DEFAULT_TOP_N).clamp(1, MAX_TOP_N);
     let expr = &plan.expr;
     let top_query = format!(
         "FROM {index}\n| STATS count = COUNT(*) BY value = {expr}\n| SORT count DESC\n| LIMIT {top_n}"
     );
-    let summary_query = format!(
-        "FROM {index}\n| STATS total = COUNT(*), distinct = COUNT_DISTINCT({expr}), first_seen = MIN(`{time}`), last_seen = MAX(`{time}`)\n| LIMIT 1"
-    );
+    let mut stats = format!("total = COUNT(*), distinct = COUNT_DISTINCT({expr})");
+    if let Some((time, _)) = &timed {
+        stats.push_str(&format!(
+            ", first_seen = MIN(`{time}`), last_seen = MAX(`{time}`)"
+        ));
+    }
+    let summary_query = format!("FROM {index}\n| STATS {stats}\n| LIMIT 1");
     let (top, summary) = tokio::join!(
         es.esql(&top_query, filter.clone()),
         es.esql(&summary_query, filter)
@@ -98,10 +106,13 @@ pub async fn run(
 
     let rows = top.values.len();
     let text = render(&RenderInput {
-        protocol: &protocol,
+        dataset: &dataset,
         index,
         field,
-        window: &window,
+        scope: &timed.map_or_else(
+            || args.ignored_note().to_owned(),
+            |(_, window)| format!("時間範圍：{}", window.describe()),
+        ),
         top: &top,
         summary: &summary,
         notes: &plan.notes,
@@ -123,19 +134,19 @@ async fn plan_field(
     es: &EsClient,
     index: &str,
     field: &str,
-    window_filter: &Value,
+    window_filter: Option<&Value>,
 ) -> Result<FieldPlan, ToolError> {
     let keyword = format!("{field}.keyword");
     let fields = format!("{field},{keyword}");
     let mut caps = es
-        .field_caps(index, &fields, Some(window_filter.clone()))
+        .field_caps(index, &fields, window_filter.cloned())
         .await?;
-    if caps.indices.is_empty() {
+    if caps.indices.is_empty() && window_filter.is_some() {
         caps = es.field_caps(index, &fields, None).await?;
     }
     if caps.indices.is_empty() {
         return Err(ToolError::invalid(format!(
-            "`{index}` 目前沒有任何索引，這個協定沒有資料。"
+            "`{index}` 目前沒有任何索引，這個資料集沒有資料。"
         )));
     }
     let types_of = |name: &str| -> Vec<(&String, &FieldCap)> {
@@ -148,7 +159,7 @@ async fn plan_field(
     let types = types_of(field);
     match types.as_slice() {
         [] => Err(ToolError::invalid(format!(
-            "`{index}` 中沒有欄位 `{field}`。請先用 get_field_catalog 確認欄位名稱（EVE 欄位，不是 ECS）。"
+            "`{index}` 中沒有欄位 `{field}`。請先用 get_field_catalog 確認欄位名稱。"
         ))),
         [(_, cap)] if cap.aggregatable => Ok(FieldPlan {
             expr: quoted,
@@ -195,10 +206,11 @@ async fn plan_field(
 }
 
 struct RenderInput<'a> {
-    protocol: &'a str,
+    dataset: &'a str,
     index: &'a str,
     field: &'a str,
-    window: &'a TimeWindow,
+    /// Time window, or why there is none.
+    scope: &'a str,
     top: &'a EsqlResult,
     summary: &'a EsqlResult,
     notes: &'a [String],
@@ -222,11 +234,8 @@ fn render(input: &RenderInput<'_>) -> String {
     let total = summary("total").as_u64().unwrap_or(0);
 
     let mut out = format!(
-        "> 時間範圍：{}\n> 協定：{}｜索引：`{}`｜欄位：`{}`\n",
-        input.window.describe(),
-        input.protocol,
-        input.index,
-        input.field
+        "> {}\n> 資料集：{}｜索引：`{}`｜欄位：`{}`\n",
+        input.scope, input.dataset, input.index, input.field
     );
     for note in input.notes {
         out.push_str(&format!("> ⚠️ {note}\n"));
@@ -235,15 +244,21 @@ fn render(input: &RenderInput<'_>) -> String {
     warnings.extend(input.summary.warnings.iter().cloned());
     out.push_str(&warnings_note(&warnings));
     if total == 0 {
-        out.push_str("\n（這個時間範圍內沒有資料）\n");
+        out.push_str("\n（沒有資料）\n");
         return out;
     }
     out.push_str(&format!(
-        "> 總筆數：{total}｜不同值約 {} 個｜資料時間：{} ~ {}\n",
+        "> 總筆數：{total}｜不同值約 {} 個",
         escape_cell(&cell_text(&summary("distinct")), 32),
-        escape_cell(&cell_text(&summary("first_seen")), 40),
-        escape_cell(&cell_text(&summary("last_seen")), 40),
     ));
+    if !summary("first_seen").is_null() {
+        out.push_str(&format!(
+            "｜資料時間：{} ~ {}",
+            escape_cell(&cell_text(&summary("first_seen")), 40),
+            escape_cell(&cell_text(&summary("last_seen")), 40),
+        ));
+    }
+    out.push('\n');
     out.push_str(&format!(
         "> 執行的 ES|QL：\n```esql\n{}\n```\n\n",
         input.queries.join("\n\n")
@@ -293,15 +308,11 @@ mod tests {
             ],
             "values": [[100, 2, "2026-12-09T02:00:01.000Z", "2026-12-10T01:59:00.000Z"]]
         }));
-        let window = TimeWindow {
-            from: "2026-12-09T02:00:00Z".parse().unwrap(),
-            to: "2026-12-10T02:00:00Z".parse().unwrap(),
-        };
         let text = render(&RenderInput {
-            protocol: "alert",
+            dataset: "alert",
             index: "alert-rollover-*",
             field: "alert.action",
-            window: &window,
+            scope: "時間範圍：x",
             top: &top,
             summary: &summary,
             notes: &[],
@@ -317,15 +328,11 @@ mod tests {
     fn empty_window_says_so() {
         let summary =
             esql(json!({ "columns": [{ "name": "total", "type": "long" }], "values": [[0]] }));
-        let window = TimeWindow {
-            from: "2026-12-09T02:00:00Z".parse().unwrap(),
-            to: "2026-12-10T02:00:00Z".parse().unwrap(),
-        };
         let text = render(&RenderInput {
-            protocol: "sip",
+            dataset: "sip",
             index: "sip-rollover-*",
             field: "sip.method",
-            window: &window,
+            scope: "時間範圍：x",
             top: &esql(json!({})),
             summary: &summary,
             notes: &[],

@@ -1,9 +1,9 @@
-use std::{net::SocketAddr, sync::Arc};
+use std::{net::SocketAddr, process::ExitCode, sync::Arc};
 
 use anyhow::{Context, Result};
 use es_mcp::{
     auth::TokenStore,
-    build_router,
+    build_router, cli,
     config::{AppConfig, Transport},
     es_client::EsClient,
     mcp::AppState,
@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() -> Result<ExitCode> {
     // stdout carries JSON-RPC in stdio mode, so every log line goes to stderr.
     tracing_subscriber::fmt()
         .json()
@@ -25,15 +25,22 @@ async fn main() -> Result<()> {
         .with_current_span(false)
         .init();
 
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if !args.is_empty() {
+        return cli::run(&args).await;
+    }
+
     let config = AppConfig::from_env()?;
-    if config.es.ca_cert_pem.is_none() {
-        tracing::warn!("ES_CA_CERT is not set: the Elasticsearch certificate is NOT verified");
+    for (a, b) in config.catalog.overlapping() {
+        tracing::warn!(
+            "datasets {a} and {b} have overlapping index patterns: hidden_fields of one can be read through the other"
+        );
     }
     let es = EsClient::new(&config.es, &config.catalog.limits)?;
     tracing::info!(
         es_url = %config.es.url,
-        protocols = %config.catalog.protocol_names(),
-        time_field = %config.catalog.time_field,
+        datasets = %config.catalog.dataset_names(),
+        keys = %config.catalog.key_names(),
         "starting es-mcp {}",
         env!("CARGO_PKG_VERSION")
     );
@@ -45,14 +52,15 @@ async fn main() -> Result<()> {
     match config.transport {
         Transport::Stdio { client_name } => {
             tracing::info!(transport = "stdio", client = %client_name, "serving");
-            serve_stdio(state, &client_name).await
+            serve_stdio(state, &client_name).await?;
         }
         Transport::Http {
             listen,
             allowed_hosts,
             tokens,
-        } => serve_http(state, listen, allowed_hosts, tokens).await,
+        } => serve_http(state, listen, allowed_hosts, tokens).await?,
     }
+    Ok(ExitCode::SUCCESS)
 }
 
 async fn serve_http(

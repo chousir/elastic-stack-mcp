@@ -1,4 +1,4 @@
-# kubectl apply -k .   (edit the values marked CHANGE first; create the Secrets as in README)
+# kubectl apply -k .   (copy your datasets.yaml to config/datasets.yaml, edit the values marked CHANGE first; create the Secrets as in README)
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: soc # CHANGE: namespace for es-mcp
@@ -14,7 +14,7 @@ resources:
 configMapGenerator:
   - name: es-mcp-config
     files:
-      - config/protocols.yaml
+      - config/datasets.yaml # yours, not in git
 images:
   - name: es-mcp
     newName: registry.example.internal/soc/es-mcp # CHANGE

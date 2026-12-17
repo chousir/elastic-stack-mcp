@@ -10,7 +10,7 @@
   },
   "model": "vllm/qwen4",
   "mcp": {
-    "soc-es": {
+    "es": {
       "type": "remote",
       "url": "{env:ES_MCP_URL}",
       "oauth": false,

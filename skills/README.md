@@ -1,13 +1,13 @@
 # skills
 
-每個目錄是一個 Skill：`<名稱>/SKILL.md`。client 依 frontmatter 的 `description` 決定何時載入。
+本目錄放通用 Skill；pipeline Skill 依資料集撰寫，範例在 `examples/suricata/skills/`。每個目錄是一個 Skill：`<名稱>/SKILL.md`。client 依 frontmatter 的 `description` 決定何時載入。
 
 | 類別 | 目錄名稱 | 內容 |
 | :--- | :--- | :--- |
 | 通用 Skill | 不以 `pipeline-` 開頭 | 通用查詢技巧，不含特定協定或資安知識 |
 | pipeline Skill | `pipeline-<名稱>` | 一類分析工作的固定步驟、使用的 es-mcp 工具、輸出格式與領域知識 |
 
-新增的 Skill 放進本目錄並匯入 client 即可使用，不需修改 agent 設定。
+新增的 Skill 匯入 client 即可使用，不需修改 agent 設定。
 
 ## 選用規則
 

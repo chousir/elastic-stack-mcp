@@ -1,10 +1,12 @@
-//! es-mcp: guarded MCP access to Suricata 8 EVE data in Elasticsearch 9.4.
+//! es-mcp: guarded, read-only MCP access to the Elasticsearch datasets in `datasets.yaml`.
 
 pub mod audit;
 pub mod auth;
+pub mod cli;
 pub mod config;
 pub mod es_client;
 pub mod esql_guard;
+pub mod field_types;
 pub mod formatter;
 pub mod mcp;
 pub mod timewin;
@@ -28,7 +30,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     auth::TokenStore,
-    mcp::{AppState, SocMcp},
+    mcp::{AppState, EsMcp},
 };
 
 /// Builds the HTTP app: `/mcp` (bearer-protected), `/healthz` (open, for probes)
@@ -49,8 +51,9 @@ pub fn build_router(
         .with_sse_keep_alive(None)
         .with_allowed_hosts(allowed_hosts)
         .with_cancellation_token(shutdown);
+    let server = EsMcp::new(state);
     let service = StreamableHttpService::new(
-        move || Ok(SocMcp::new(state.clone())),
+        move || Ok(server.clone()),
         Arc::new(NeverSessionManager::default()),
         config,
     );
@@ -70,7 +73,7 @@ pub fn build_router(
 
 /// Serves one MCP client over stdin/stdout until stdin closes.
 pub async fn serve_stdio(state: Arc<AppState>, client: &str) -> Result<()> {
-    let service = SocMcp::with_client(state, client)
+    let service = EsMcp::with_client(state, client)
         .serve(stdio())
         .await
         .context("MCP initialization over stdio failed")?;

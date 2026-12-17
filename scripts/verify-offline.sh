@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
 # 在 airgap 主機驗證交付內容。任一項失敗即以非 0 結束。說明見 download.md。
-#   scripts/verify-offline.sh [--steps 1-5] --packages DIR --es-url URL --api-key-file FILE [--ca FILE] \
-#     [--image es-mcp:dev] [--mcp-url URL --mcp-token-file FILE [--mcp-ca FILE]] \
+#   scripts/verify-offline.sh [--steps 1-5] --packages DIR --datasets FILE --es-url URL --api-key-file FILE \
+#     [--ca FILE] [--image es-mcp:dev] [--mcp-url URL --mcp-token-file FILE [--mcp-ca FILE]] \
 #     [--llm-url URL --llm-model NAME [--llm-key-file FILE]]
 #   --steps 例如 1-2 或 3,4；省略時執行 1-5，有 --mcp-url 加 6，有 --llm-url 加 7。
 set -euo pipefail
 
 usage() { sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
-packages="" es_url="" ca="" key_file="" image="es-mcp:dev" mcp_url="" mcp_token_file="" mcp_ca=""
+packages="" datasets="" es_url="" ca="" key_file="" image="es-mcp:dev" mcp_url="" mcp_token_file="" mcp_ca=""
 llm_url="" llm_model="" llm_key_file="" steps=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --steps) steps=${2:-} ;;
     --packages) packages=${2:-} ;;
+    --datasets) datasets=${2:-} ;;
     --es-url) es_url=${2:-}; es_url=${es_url%/} ;;
     --ca) ca=${2:-} ;;
     --api-key-file) key_file=${2:-} ;;
@@ -47,10 +48,12 @@ need() { # need <步驟> <參數> <值>
 }
 for i in 1 2; do need $i --packages "$packages"; done
 for i in 3 4 5; do need $i --es-url "$es_url"; need $i --api-key-file "$key_file"; done
+for i in 4 5; do need $i --datasets "$datasets"; done
 need 6 --mcp-url "$mcp_url"; need 6 --mcp-token-file "$mcp_token_file"
 need 7 --llm-url "$llm_url"; need 7 --llm-model "$llm_model"
 [[ -z $es_url || $es_url == https://* ]] || { echo "--es-url 必須是 https://" >&2; exit 2; }
 [[ -z $packages ]] || packages=$(cd "$packages" && pwd)
+[[ -z $datasets ]] || datasets=$(realpath -e "$datasets")
 [[ -z $key_file ]] || key_file=$(realpath -e "$key_file")
 [[ -z $ca ]] || ca=$(realpath -e "$ca")
 
@@ -71,6 +74,20 @@ es() { # es <method> <path> [json body] → body in $tmp/out, prints HTTP status
   [[ $# -lt 3 ]] || args+=(-H 'Content-Type: application/json' --data-binary "$3")
   curl "${args[@]}"
 }
+
+es_mcp() { # es_mcp <docker run 參數...> -- <es-mcp 參數...>：掛載 datasets.yaml，有 ES 認證時一併帶入
+  local args=(-i --rm -v "$datasets:/etc/es-mcp/datasets.yaml:ro")
+  while [[ $1 != -- ]]; do args+=("$1"); shift; done; shift
+  [[ -z $ca ]] || args+=(-v "$ca:/run/secrets/ca.crt:ro" -e ES_CA_CERT=/run/secrets/ca.crt)
+  [[ -z $key_file ]] || args+=(-v "$key_file:/run/secrets/es-api-key:ro" -e ES_API_KEY_FILE=/run/secrets/es-api-key)
+  docker_cmd=(docker run "${args[@]}" -e ES_URL="$es_url" "$image" "$@")
+}
+
+if [[ -n $datasets ]]; then
+  es_mcp --network none -- check-datasets --offline
+  "${docker_cmd[@]}" > "$tmp/datasets.json" 2> "$tmp/err" < /dev/null ||
+    { echo "FAIL: $datasets 無效：$(grep -v '^{' "$tmp/err")" >&2; exit 1; }
+fi
 
 if want 1; then
   begin 1 "校驗碼（SHA256SUMS）"
@@ -107,34 +124,44 @@ if want 3; then
 fi
 
 if want 4; then
-  begin 4 "權限反向檢查（_has_privileges）"
-  allowed='["alert-rollover-*","http-rollover-*","mail-rollover-*","sip-rollover-*","ike-rollover-*"]'
-  others='[".kibana*",".security*",".async-search*","logs-*","metrics-*","*"]'
-  body='{"cluster":["monitor","manage","manage_security","manage_api_key","manage_own_api_key","all"],"index":[
-    {"names":'"$allowed"',"privileges":["read","view_index_metadata"]},
-    {"names":'"$allowed"',"privileges":["write","index","create","create_doc","delete","manage","create_index","delete_index"]},
-    {"names":'"$others"',"privileges":["read"]}]}'
+  begin 4 "權限與資料集（$datasets）"
+  body=$(python3 -I - "$tmp/datasets.json" <<'PY'
+import json, sys
+allowed = [d["index"] for d in json.load(open(sys.argv[1]))["datasets"].values()]
+others = [o for o in (".kibana*", ".security*", ".async-search*", "logs-*", "metrics-*", "*") if o not in allowed]
+print(json.dumps({
+    "cluster": ["monitor", "manage", "manage_security", "manage_api_key", "manage_own_api_key", "all"],
+    "index": [
+        {"names": allowed, "privileges": ["read", "view_index_metadata"]},
+        {"names": allowed, "privileges": ["write", "index", "create", "create_doc", "delete", "manage", "create_index", "delete_index"]},
+        {"names": others, "privileges": ["read"]}]}))
+PY
+)
   status=$(es POST /_security/user/_has_privileges "$body") || fail "連線失敗"
   [[ $status == 200 ]] || fail "_has_privileges 回 HTTP $status：$(head -c 300 "$tmp/out")"
-  python3 -I - "$tmp/out" <<'PY' || fail "權限不符（見上）：依 docs/setup.md 重建 API key（建立時要帶 role_descriptors）"
+  python3 -I - "$tmp/out" "$tmp/datasets.json" <<'PY' || fail "權限不符（見上）：依 docs/setup.md 重建 API key（建立時要帶 role_descriptors，索引與 datasets.yaml 相同）"
 import json, sys
 d = json.load(open(sys.argv[1]))
+allowed = {x["index"] for x in json.load(open(sys.argv[2]))["datasets"].values()}
 bad = [f"cluster:{p}" for p, ok in d["cluster"].items() if ok]
 for index, privs in d["index"].items():
     for priv, ok in privs.items():
-        should = priv in ("read", "view_index_metadata") and index.endswith("-rollover-*")
+        should = priv in ("read", "view_index_metadata") and index in allowed
         if ok != should:
             bad.append(f"{index}:{priv}={'有' if ok else '沒有'}")
 for b in bad:
     print("  ", b, file=sys.stderr)
 sys.exit(1 if bad else 0)
 PY
-  pass "5 個 rollover 只有 read、view_index_metadata；其他索引無 read；無 cluster 權限"
+  pass "datasets.yaml 的索引只有 read、view_index_metadata；其他索引無 read；無 cluster 權限"
+  es_mcp --network host -- check-datasets
+  "${docker_cmd[@]}" 2> "$tmp/err" < /dev/null ||
+    fail "資料集與 ES 不符（見上）：依 docs/real-env-adaptation.md 修正 datasets.yaml。$(grep -v '^{' "$tmp/err" || true)"
 fi
 
-mcp_check() { # mcp_check <reply file>: tools/list 有 5 個工具；get_field_catalog 有欄位
-  python3 -I - "$@" <<'PY'
-import json, sys
+mcp_check() { # mcp_check <reply file>：工具清單與 datasets.yaml 相符；get_field_catalog 有欄位
+  python3 -I - "$1" "$tmp/datasets.json" <<'PY'
+import json, os, sys
 replies = {}
 for line in open(sys.argv[1], encoding="utf-8"):
     line = line.strip()
@@ -144,28 +171,28 @@ for line in open(sys.argv[1], encoding="utf-8"):
             sys.exit(f"不是 JSON-RPC：{line[:200]}")
         replies[msg.get("id")] = msg
 tools = sorted(t["name"] for t in replies[2]["result"]["tools"])
-expected = ["correlate_by_flow", "get_field_catalog", "inspect_field_values", "pivot_entity_summary", "run_guarded_esql"]
-if tools != expected:
+base = {"get_field_catalog", "inspect_field_values", "list_datasets", "run_guarded_esql"}
+if not base <= set(tools):
     sys.exit(f"tools/list 是 {tools}")
+if os.path.exists(sys.argv[2]):
+    expected = json.load(open(sys.argv[2]))["tools"]
+    if tools != expected:
+        sys.exit(f"tools/list 是 {tools}，datasets.yaml 應為 {expected}")
 if 3 in replies:
     result = replies[3]["result"]
     text = result["content"][0]["text"]
-    if result.get("isError") or "| src_ip |" not in text:
+    if result.get("isError") or "| ✓ |" not in text:
         sys.exit(f"get_field_catalog 失敗：{text[:500]}")
 PY
 }
 
 if want 5; then
   begin 5 "stdio：docker run -i $image"
-  ca_args=()
-  [[ -z $ca ]] || ca_args=(-v "$ca:/run/secrets/ca.crt:ro" -e ES_CA_CERT=/run/secrets/ca.crt)
-  python3 -I - "$tmp/stdio.out" "$tmp/stdio.err" docker run -i --rm --network host \
-    -v "$key_file:/run/secrets/es-api-key:ro" -e ES_API_KEY_FILE=/run/secrets/es-api-key \
-    "${ca_args[@]}" \
-    -e ES_URL="$es_url" -e ES_MCP_TRANSPORT=stdio -e ES_MCP_CLIENT_NAME=verify-offline \
-    "$image" <<'PY' || fail "stdio 失敗；es-mcp 的 log：$(tail -n 5 "$tmp/stdio.err")"
+  es_mcp --network host -e ES_MCP_TRANSPORT=stdio -e ES_MCP_CLIENT_NAME=verify-offline --
+  python3 -I - "$tmp/stdio.out" "$tmp/stdio.err" "$tmp/datasets.json" "${docker_cmd[@]}" <<'PY' || fail "stdio 失敗；es-mcp 的 log：$(tail -n 5 "$tmp/stdio.err")"
 import json, queue, subprocess, sys, threading
-out_path, err_path, cmd = sys.argv[1], sys.argv[2], sys.argv[3:]
+out_path, err_path, cmd = sys.argv[1], sys.argv[2], sys.argv[4:]
+dataset = next(iter(json.load(open(sys.argv[3]))["datasets"]))
 with open(err_path, "w") as err:
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, text=True)
     lines = queue.Queue()
@@ -184,14 +211,14 @@ with open(err_path, "w") as err:
     call(1, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "verify-offline", "version": "1"}})
     p.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
     call(2, "tools/list", {})
-    call(3, "tools/call", {"name": "get_field_catalog", "arguments": {"protocol": "alert"}})
+    call(3, "tools/call", {"name": "get_field_catalog", "arguments": {"dataset": dataset}})
     p.stdin.close()
     out.close()
     p.wait(timeout=30)
 PY
   mcp_check "$tmp/stdio.out" || fail "stdio 回應不符"
   grep -q '"target":"audit"' "$tmp/stdio.err" || fail "stderr 沒有稽核 log"
-  pass "initialize、tools/list（5 個工具）、get_field_catalog 有欄位；stdout 只有 JSON-RPC"
+  pass "initialize、tools/list、get_field_catalog 有欄位；stdout 只有 JSON-RPC"
 fi
 
 if want 6; then
@@ -237,9 +264,10 @@ import json, sys
 for line in open(sys.argv[1], encoding="utf-8"):
     if line.strip() and (msg := json.loads(line)).get("id") == 2:
         tools = msg["result"]["tools"]
+dataset = next(t for t in tools if t["name"] == "get_field_catalog")["inputSchema"]["properties"]["dataset"]["enum"][0]
 print(json.dumps({
     "model": sys.argv[2], "temperature": 0, "max_tokens": 4096, "tool_choice": "auto",
-    "messages": [{"role": "user", "content": "請呼叫 get_field_catalog 工具，列出 protocol 為 alert 的欄位。直接呼叫工具，不要用文字回答。"}],
+    "messages": [{"role": "user", "content": f"請呼叫 get_field_catalog 工具，列出 dataset 為 {dataset} 的欄位。直接呼叫工具，不要用文字回答。"}],
     "tools": [{"type": "function", "function": {
         "name": t["name"], "description": t.get("description", ""), "parameters": t["inputSchema"]}} for t in tools],
 }))
