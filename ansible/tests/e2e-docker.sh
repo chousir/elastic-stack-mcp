@@ -10,7 +10,7 @@ import json, sys
 role = json.loads(sys.stdin.read().split("\n", 1)[1])
 assert role == {"cluster": [], "indices": [{"names": [f"{p}-rollover-*" for p in ("alert", "http", "mail", "sip", "ike")], "privileges": ["read", "view_index_metadata"]}]}, role'
 host_sh "$(documented 4.1)" > "$tmp/play.log" 2>&1 || { tail -n 80 "$tmp/play.log"; die "第 4.1 步"; }
-for text in "以帳號 es-mcp-reader 認證成功" "沒有 client 認證" "opencode：es-mcp 已連線，2 個 Skill" "Hermes：6 個工具，2 個 Skill" "Open WebUI：6 個工具、2 個 Skill"; do
+for text in "以帳號 es-mcp-reader 認證成功" "沒有 client 認證" "opencode：es-mcp 已連線，4 個 Skill" "Hermes：6 個工具，4 個 Skill" "Open WebUI：6 個工具、4 個 Skill"; do
   grep -qF "$text" "$tmp/play.log" || { tail -n 60 "$tmp/play.log"; die "驗證輸出沒有「$text」"; }
 done
 ok "deploy-docker.yml：帳號密碼、沒有 client token，驗證全部通過"
@@ -61,7 +61,7 @@ host_sh 'mkdir -p elastic-mcp-config/skills/pipeline-extra
 printf -- "---\nname: pipeline-extra\ndescription: 新增的測試 pipeline\n---\n內容\n" > elastic-mcp-config/skills/pipeline-extra/SKILL.md'
 compose run --rm -T opencode debug skill 2>&1 | grep pipeline-extra >/dev/null || die "opencode 沒有讀到新的 pipeline"
 deploy deploy-docker.yml
-grep -q "Open WebUI：6 個工具、3 個 Skill" "$tmp/play.log" || die "Open WebUI 沒有匯入新的 pipeline"
+grep -q "Open WebUI：6 個工具、5 個 Skill" "$tmp/play.log" || die "Open WebUI 沒有匯入新的 pipeline"
 [[ $(ids) == "$before" ]] || die "只新增 Skill 卻重建了容器"
 host_sh 'sed -i "s/^keys:/  assets:\n    index: assets\nkeys:/" elastic-mcp-config/datasets.yaml'
 fails_with "缺少 assets:read" deploy-docker.yml

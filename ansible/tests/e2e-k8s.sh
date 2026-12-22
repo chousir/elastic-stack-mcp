@@ -51,7 +51,7 @@ fails_with "k8s_es_mcp_image 要填內部 registry" deploy-k8s.yml
 set_vars main.yml k8s_es_mcp_image=registry.internal/es-mcp:dev k8s_webui_image=registry.internal/open-webui:v0.14.0 \
   k8s_es_mcp_service_type=NodePort "k8s_es_mcp_allowed_cidrs=[\"$(ip lab-host)/32\"]" k8s_es_mcp_url=http://10.213.0.30:30080
 deploy deploy-k8s.yml
-for text in "權限只有 datasets.yaml 中索引" "沒有 client 認證" "opencode：es-mcp 已連線，2 個 Skill" "Hermes：6 個工具，2 個 Skill" "Open WebUI：6 個工具、2 個 Skill" "警告：es-mcp 開放給叢集外連線"; do
+for text in "權限只有 datasets.yaml 中索引" "沒有 client 認證" "opencode：es-mcp 已連線，4 個 Skill" "Hermes：6 個工具，4 個 Skill" "Open WebUI：6 個工具、4 個 Skill" "警告：es-mcp 開放給叢集外連線"; do
   grep -qF "$text" "$tmp/play.log" || { tail -n 60 "$tmp/play.log"; die "輸出沒有「$text」"; }
 done
 ok "deploy-k8s.yml：帳號密碼、NodePort，驗證全部通過，並警告沒有 client 認證"

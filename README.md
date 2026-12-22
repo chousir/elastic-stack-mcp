@@ -4,6 +4,8 @@
 
 要查哪些索引、欄位的意思、資料集之間怎麼關聯，都寫在一份 `datasets.yaml`，不需改程式。查詢只有 ES|QL，不提供 DSL。適合取代已停止維護的 `elastic/mcp-server-elasticsearch`，並多了查詢護欄、輸出控制、資料隔離與稽核。
 
+**第一次使用：照 [docs/quickstart.md](docs/quickstart.md) 從打包、部署做到第一次分析，每一步附預期輸出。**
+
 架構圖：用瀏覽器開啟 [docs/architecture.html](docs/architecture.html)。
 
 ## 組成
@@ -49,7 +51,7 @@ scripts/download.sh
 
 ### 2. 離線端部署
 
-照 [docs/setup.md](docs/setup.md) 四步：匯入映像 → 在 Kibana 建立唯讀使用者 → 修改變數 → 執行 playbook。
+第一次部署照 [docs/quickstart.md](docs/quickstart.md) 走一遍；完整選項與排查見 [docs/setup.md](docs/setup.md) 四步：匯入映像 → 在 Kibana 建立唯讀使用者 → 修改變數 → 執行 playbook。
 
 ```bash
 ansible-playbook deploy-docker.yml    # 或 deploy-k8s.yml

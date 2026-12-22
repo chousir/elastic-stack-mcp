@@ -1,6 +1,6 @@
 # 部署
 
-四步：匯入 → 在 Kibana 建立唯讀使用者 → 修改設定 → 執行 playbook。所有指令與 playbook 都可重複執行。
+四步：匯入 → 在 Kibana 建立唯讀使用者 → 修改設定 → 執行 playbook。第一次使用建議先照 [quickstart.md](quickstart.md) 用範例走一遍。所有指令與 playbook 都可重複執行。
 
 部署主機需要：Debian 13 amd64、Docker 與 Compose、ansible-core（Debian 套件 `ansible-core`）、python3、curl、git；部署到 K8s 時另需 kubectl。執行的使用者要能使用 docker，不需要 sudo。
 
