@@ -59,6 +59,7 @@ FROM <index-pattern>
 - 使用者給的值寫成 `?名稱`，值放在 `params`，例如 `WHERE LOCATE(user.name, ?keyword) > 0` 搭配 `{"keyword": "bob"}`；不要把值拼進查詢字串，也不要用 `??`。
 - 一次查多個資料集時，時間欄位必須相同；不同時分開查。
 - 先用 `STATS` 看分布，再用 `KEEP` 拉少量明細。
+- WHERE 直接比對欄位，不要先 `EVAL`／`TO_LOWER()` 再比：套了函式的欄位用不到索引，資料量大時會逾時。大小寫不定時用字元類，例如 `RLIKE ".*[Aa]dmin.*"`。多值欄位例外：直接比對會漏掉多值的文件，要先 `MV_EXPAND`。
 - `FROM` 之後只能用工具描述列出的指令；不要用 `ENRICH`、`LOOKUP`、`FORK`。
 
 ## 3. 時間範圍走工具參數

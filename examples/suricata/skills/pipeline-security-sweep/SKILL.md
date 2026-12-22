@@ -47,16 +47,15 @@ description: >
    | LIMIT 20
    ```
 
-2. **Web 攻擊工具與注入**：掃描工具的 User-Agent，或 URL 有 SQL 注入、路徑穿越、命令執行的特徵。
+2. **Web 攻擊工具與注入**：掃描工具的 User-Agent，或 URL 有 SQL 注入、路徑穿越的特徵。WHERE 直接比對欄位，ES 才能用索引過濾。
 
    ```esql
    FROM http-rollover-*
-   | EVAL ua = TO_LOWER(http.http_user_agent), url = TO_LOWER(http.url.keyword)
-   | EVAL tool = ua RLIKE ".*(sqlmap|nikto|nmap|masscan|zgrab|gobuster|dirbuster|wpscan|nuclei).*",
-          injection = url RLIKE ".*(%27|'|union(%20|[+]| )select|or(%20|[+]| )1=1|[.][.]/|/etc/passwd).*"
-   | WHERE tool OR injection
-   | STATS requests = COUNT(*), urls = COUNT_DISTINCT(url), errors = COUNT(CASE(http.status >= 500, 1, null)),
-       first_seen = MIN(@timestamp) BY src_ip, http.hostname, tool, injection
+   | WHERE http.http_user_agent RLIKE ".*([Ss]qlmap|[Nn]ikto|[Nn]map|[Mm]asscan|zgrab|[Gg]obuster|[Dd]ir[Bb]uster|WPScan|[Nn]uclei).*"
+       OR http.url.keyword RLIKE ".*(%27|'|[Uu][Nn][Ii][Oo][Nn](%20|[+]| )+[Ss][Ee][Ll][Ee][Cc][Tt]|[Oo][Rr](%20|[+]| )+1=1|[.][.]/|/etc/passwd).*"
+   | EVAL injection = http.url.keyword RLIKE ".*(%27|'|[Uu][Nn][Ii][Oo][Nn]|[Oo][Rr](%20|[+]| )+1=1|[.][.]/|/etc/passwd).*"
+   | STATS requests = COUNT(*), urls = COUNT_DISTINCT(http.url.keyword), errors = COUNT(CASE(http.status >= 500, 1, null)),
+       first_seen = MIN(@timestamp) BY src_ip, http.hostname, http.http_user_agent, injection
    | SORT requests DESC
    | LIMIT 20
    ```
@@ -65,11 +64,10 @@ description: >
 
    ```esql
    FROM http-rollover-*
-   | EVAL url = TO_LOWER(http.url.keyword)
-   | WHERE (http.http_method == "POST" AND url RLIKE ".*[.](php|jsp|aspx?|cgi)([?].*)?" AND http.status == 200)
-       OR url RLIKE ".*[?&](cmd|exec|command)=.*"
+   | WHERE (http.http_method == "POST" AND http.status == 200 AND http.url.keyword RLIKE ".*[.]([Pp][Hh][Pp]|[Jj][Ss][Pp]|[Aa][Ss][Pp][Xx]?|cgi)([?].*)?")
+       OR http.url.keyword RLIKE ".*[?].*([Cc][Mm][Dd]|exec|command)=.*"
    | STATS requests = COUNT(*), sources = COUNT_DISTINCT(src_ip), first_seen = MIN(@timestamp)
-       BY dest_ip, http.hostname, url, http.http_method
+       BY dest_ip, http.hostname, http.url.keyword, http.http_method
    | SORT requests DESC
    | LIMIT 20
    ```
@@ -83,8 +81,9 @@ description: >
           spoofed = ?internal_domain != "" AND LOCATE(email.from, own) > 0 AND LOCATE(smtp.mail_from, CONCAT(own, ">")) == 0,
           risky_file = TO_LOWER(email.attachment) RLIKE ".*([.](pdf|docx?|xlsx?|jpe?g|png|zip))?[.](exe|scr|js|vbs|bat|cmd|com|lnk|hta|iso)"
    | WHERE spoofed OR risky_file
-   | KEEP @timestamp, flow_id, src_ip, smtp.helo, smtp.mail_from, email.from, email.subject, email.attachment, spoofed, risky_file
-   | SORT @timestamp DESC
+   | STATS mails = COUNT(*), first_seen = MIN(@timestamp), last_seen = MAX(@timestamp)
+       BY src_ip, smtp.mail_from, email.from, email.subject, email.attachment, spoofed, risky_file
+   | SORT mails DESC
    | LIMIT 20
    ```
    參數：`{"internal_domain": "corp.example"}`

@@ -159,7 +159,7 @@ FAIL：依錯誤訊息修正欄位或型別。EMPTY：改 `7d` 重跑；仍為 0
 
 ## 7. 依資料量調整 `limits`
 
-以 `time_range: "7d"` 執行 pipeline 的總覽查詢與 `summarize_by_key`，看稽核 log（stderr，`target=audit`）的 `elapsed_ms`：
+以 `time_range: "7d"` 執行 pipeline 的總覽查詢與 `summarize_by_key`，看稽核檔（`audit-YYYY-MM-DD.jsonl`）的 `elapsed_ms`：
 
 | 觀察 | 調整 |
 | :--- | :--- |
@@ -168,3 +168,99 @@ FAIL：依錯誤訊息修正欄位或型別。EMPTY：改 `7d` 重跑；仍為 0
 | ES thread pool 有 rejected（`_cat/thread_pool/esql*,search?v`） | 調降 `max_concurrent_queries`；replicas × 此值 = 總併發 |
 | 常出現「輸出已截斷」 | 調整 `cell_max_chars`、`default_rows`、`max_columns`、`max_output_chars`（30000 字元約 10K～15K tokens） |
 | 常未指定時間 | `default_raw_window`、`default_stats_window` |
+| 結果標示「結果不完整」 | 有 shard 失敗；看 ES 健康狀態，或縮小時間範圍 |
+
+client 等待工具的上限由 playbook 依 `query_timeout_secs` 加 30 秒產生，不用另外改。
+
+### 大量資料範本
+
+每天數億筆、保留數月時，從這組開始，再依上表調整：
+
+```yaml
+limits:
+  raw_max_window: 1h
+  stats_max_window: 24h
+  default_raw_window: 15m
+  default_stats_window: 1h
+  default_rows: 30
+  max_rows: 200
+  cell_max_chars: 200
+  max_columns: 15
+  max_output_chars: 8000
+  max_concurrent_queries: 4
+  query_timeout_secs: 60
+```
+
+- WHERE 直接比對欄位，不要先 `TO_LOWER()` 或 `EVAL` 再比，否則用不到索引。
+- 例行巡檢改成每小時跑、`time_range: "1h"`，不要一天跑一次 24 小時。
+- 超過 24 小時的歷史與拓撲改查預先彙總的索引，見第 8 節。
+
+### 本地模型的 token 預算
+
+每個 session 的上下文約為：
+
+固定前綴 + pipeline 步數 × 單次輸出 + 模型推理 ≤ vLLM `--max-model-len`
+
+| 項目 | 估算 |
+| :--- | :--- |
+| 固定前綴 | 工具清單約 6000 字元，加上載入的 Skill（每份 5～7 KB），約 6K～8K tokens |
+| 單次輸出 | `max_output_chars` ÷ 2.5，8000 字元約 3K～4K tokens |
+| 模型推理與回答 | 預留 10K tokens |
+
+以 5 步 pipeline、`max_output_chars: 8000` 計，約 35K～40K tokens，64K 上下文放得下。vLLM 的 KV cache 要容納「併發 session 數 × 這個數字」，不夠時調低 `max_output_chars` 或 `--max-num-seqs`。
+
+## 8. 預先彙總：每日通聯
+
+原始資料只適合查近期。歷史比對與拓撲改用 transform 每小時把原始事件彙總成每天每對 IP 一筆，資料量通常少幾個數量級。transform 在 Basic 授權可用。
+
+建立（Kibana Dev Tools，用有 `transform_admin` 權限的帳號）：
+
+```json
+PUT _transform/edges-daily
+{
+  "source": { "index": ["alert-rollover-*", "http-rollover-*", "mail-rollover-*", "sip-rollover-*", "ike-rollover-*"] },
+  "dest": { "index": "edges-daily" },
+  "frequency": "1h",
+  "sync": { "time": { "field": "@timestamp", "delay": "5m" } },
+  "pivot": {
+    "group_by": {
+      "day": { "date_histogram": { "field": "@timestamp", "calendar_interval": "1d" } },
+      "src_ip": { "terms": { "field": "src_ip" } },
+      "dest_ip": { "terms": { "field": "dest_ip" } },
+      "event_type": { "terms": { "field": "event_type" } }
+    },
+    "aggregations": {
+      "events": { "value_count": { "field": "@timestamp" } },
+      "first_seen": { "min": { "field": "@timestamp" } },
+      "last_seen": { "max": { "field": "@timestamp" } }
+    }
+  }
+}
+
+POST _transform/edges-daily/_start
+```
+
+先用 `POST _transform/_preview`（同樣的內容，不含 `dest`）確認結果。
+
+- 既有的歷史資料在第一次執行時補算，量大時要等一段時間。
+- 一天結束後才會產生那天的彙總，所以最近 24 小時要查原始資料。
+- 當天之後才寫入的舊資料不會補進彙總。
+
+加入 `datasets.yaml`，並把 `edges` 加進 `keys.ip.fields`：
+
+```yaml
+  edges:
+    index: edges-daily
+    description: 每日 IP 通聯彙總（transform 產生），查超過 24 小時的歷史與拓撲
+    time_field: day
+    fields:
+      day: 日期（UTC）
+      src_ip: 來源 IP
+      dest_ip: 目的 IP
+      event_type: 事件類型
+      events: 當天事件數
+      first_seen: 當天第一次出現
+      last_seen: 當天最後一次出現
+```
+
+`--tags es-role` 會依 `datasets.yaml` 重新產生角色，`edges-daily` 自動加入可讀索引。這個資料集每列已是彙總，查詢時加總 `events`，不要用 `COUNT(*)`。

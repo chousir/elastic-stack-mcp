@@ -530,6 +530,13 @@ async fn tools_work_against_real_elasticsearch() {
     }
     let (_, output) = skills
         .iter()
+        .find(|(name, _)| name == "pipeline-ip-topology")
+        .expect("topology skill");
+    for expected in ["10.0.0.5", "out", "alert"] {
+        assert!(output.contains(expected), "{expected:?} in\n{output}");
+    }
+    let (_, output) = skills
+        .iter()
         .find(|(name, _)| name == "pipeline-security-sweep")
         .expect("sweep skill");
     for expected in [

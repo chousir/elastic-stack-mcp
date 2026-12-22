@@ -15,8 +15,6 @@ pub const NAME: &str = "get_field_catalog";
 pub const DESCRIPTION: &str = "列出某個資料集實際存在的欄位、型別、能否聚合與說明（即時讀取 Elasticsearch _field_caps）。\
 不確定欄位名稱或型別時先呼叫這個工具，不要猜。dataset 可用值：{datasets}。";
 
-/// Fields listed before the output is cut; ask for a narrower `field_pattern` beyond this.
-const MAX_FIELDS: usize = 400;
 /// Only indices that may hold documents newer than this are consulted.
 const LOOKBACK: &str = "now-7d";
 const MAX_PATTERN_LEN: usize = 128;
@@ -92,6 +90,7 @@ pub async fn run(
         scope,
         rows: &rows,
         missing: &missing,
+        max_chars: catalog.limits.max_output_chars,
     });
     Ok(ToolOutput {
         text,
@@ -169,6 +168,7 @@ struct RenderInput<'a> {
     rows: &'a [FieldRow],
     /// Described in the configuration but absent from the mapping.
     missing: &'a [&'a str],
+    max_chars: usize,
 }
 
 fn render(input: &RenderInput<'_>) -> String {
@@ -201,15 +201,8 @@ fn render(input: &RenderInput<'_>) -> String {
     if input.rows.iter().any(|r| r.types.len() > 1) {
         out.push_str("> ⚠️ 有欄位在不同索引的型別不一致（型別欄出現多個值），查詢時要留意。\n");
     }
-    if input.rows.len() > MAX_FIELDS {
-        out.push_str(&format!(
-            "> 已截斷：只列出前 {MAX_FIELDS} 個欄位，請用 field_pattern 縮小範圍。\n"
-        ));
-    }
-    out.push('\n');
-
     let mut table = Table::new(&["欄位", "型別", "可聚合", "可搜尋", "說明"], 200);
-    for row in input.rows.iter().take(MAX_FIELDS) {
+    for row in input.rows {
         let mut description = input
             .def
             .field_description(&row.name)
@@ -226,7 +219,17 @@ fn render(input: &RenderInput<'_>) -> String {
             &description,
         ]);
     }
-    out.push_str(&table.to_markdown());
+    let budget = input.max_chars.saturating_sub(out.chars().count() + 200);
+    let (markdown, shown) = table.to_markdown_within(budget);
+    if shown < input.rows.len() {
+        out.push_str(&format!(
+            "> ⚠️ 輸出已截斷：只列出 {shown} 個欄位，還有 {} 個未列出（單次輸出上限約 {} 字元）。請用 field_pattern 縮小範圍，例如 `http.*`。\n",
+            input.rows.len() - shown,
+            input.max_chars
+        ));
+    }
+    out.push('\n');
+    out.push_str(&markdown);
     out
 }
 
@@ -291,6 +294,7 @@ mod tests {
             scope: Scope::Fallback,
             rows: &rows,
             missing: &["gone"],
+            max_chars: 30_000,
         });
         assert!(text.contains("不存在的欄位（不要使用）：gone"), "{text}");
         assert!(
@@ -301,6 +305,31 @@ mod tests {
         assert!(text.contains("time_field 設定可能不正確"));
         assert!(text.contains("型別不一致"));
         assert!(text.contains("| alert.signature_id | long | ✓ | ✓ | 編號 |"));
+    }
+
+    #[test]
+    fn render_cuts_to_the_output_limit() {
+        let rows: Vec<FieldRow> = (0..500)
+            .map(|i| FieldRow {
+                name: format!("field.number_{i}"),
+                types: vec!["keyword".into()],
+                searchable: true,
+                aggregatable: true,
+            })
+            .collect();
+        let catalog = Catalog::from_yaml("datasets:\n  web:\n    index: web-*\n").unwrap();
+        let text = render(&RenderInput {
+            dataset: "web",
+            def: &catalog.datasets["web"],
+            index_count: 1,
+            scope: Scope::All,
+            rows: &rows,
+            missing: &[],
+            max_chars: 4000,
+        });
+        assert!(text.chars().count() <= 4000, "{}", text.chars().count());
+        assert!(text.contains("請用 field_pattern 縮小範圍"), "{text}");
+        assert!(text.contains("| field.number_0 |"));
     }
 
     #[test]

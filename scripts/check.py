@@ -318,6 +318,9 @@ def check_ansible() -> None:
     for template in sorted((ROOT / "ansible/roles").glob("*/templates/compose-service.yaml.j2")):
         if "\n    logging: *logging\n" not in template.read_text(encoding="utf-8"):
             errors.append(f"{rel(template)}: 每個 compose 服務要有 `logging: *logging`（log 輪替）")
+    for client in ("opencode/templates/opencode.json.j2", "hermes/templates/config.yaml.j2", "webui/templates/webui.env.j2"):
+        if "es_mcp_tool_timeout" not in read(f"ansible/roles/{client}"):
+            errors.append(f"ansible/roles/{client}: MCP 逾時要用 es_mcp_tool_timeout（查詢逾時 + 30 秒），不可寫死")
     service = read("ansible/roles/es_mcp/templates/compose-service.yaml.j2")
     if not re.search(r'^    ports:\n      - "127\.0\.0\.1:[^\n]*\n    \S', service, re.M):
         errors.append("ansible/roles/es_mcp/templates/compose-service.yaml.j2: es-mcp 只能綁 127.0.0.1")

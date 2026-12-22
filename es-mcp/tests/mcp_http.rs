@@ -361,6 +361,29 @@ async fn lists_all_read_tools() {
 }
 
 #[tokio::test]
+async fn partial_results_are_refused_and_flagged() {
+    let h = start().await;
+    Mock::given(method("POST"))
+        .and(path("/_query/async"))
+        .and(query_param("allow_partial_results", "false"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "is_running": false, "is_partial": true,
+            "columns": [{ "name": "c", "type": "long" }], "values": [[7]]
+        })))
+        .expect(1)
+        .mount(&h.es)
+        .await;
+    let result = h
+        .call_tool(
+            "run_guarded_esql",
+            json!({ "query": "FROM alert-rollover-* | STATS c = COUNT(*)" }),
+        )
+        .await;
+    let text = tool_text(&result);
+    assert!(text.contains("結果不完整"), "{text}");
+}
+
+#[tokio::test]
 async fn esql_sends_named_params_as_data() {
     let h = start().await;
     Mock::given(method("POST"))

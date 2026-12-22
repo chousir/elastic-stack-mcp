@@ -18,4 +18,4 @@ mcp_servers:
     headers:
       Authorization: "Bearer ${ES_MCP_TOKEN}"
 {% endif %}
-    timeout: 120
+    timeout: {{ es_mcp_tool_timeout | int }}

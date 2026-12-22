@@ -25,6 +25,8 @@ use crate::{
 const SLOT_WAIT: Duration = Duration::from_secs(10);
 /// Longest ES error reason passed on to the model.
 const MAX_REASON_CHARS: usize = 1000;
+pub const PARTIAL_WARNING: &str =
+    "結果不完整：部分 shard 查詢失敗，筆數與統計可能少算；縮小時間範圍或稍後重試，結論中要註明";
 /// ES|QL warnings kept per query (ES itself records at most 20).
 const MAX_WARNINGS: usize = 5;
 
@@ -126,6 +128,9 @@ pub struct EsClient {
 /// ES|QL result in row form.
 #[derive(Debug, Deserialize)]
 pub struct EsqlResult {
+    /// Some shards or clusters failed; counts may be too low.
+    #[serde(default)]
+    pub is_partial: bool,
     #[serde(default)]
     pub columns: Vec<EsqlColumn>,
     #[serde(default)]
@@ -263,7 +268,10 @@ impl EsClient {
         let response = self
             .http
             .post(format!("{}/_query/async", self.base_url))
-            .query(&[("drop_null_columns", "true")])
+            .query(&[
+                ("drop_null_columns", "true"),
+                ("allow_partial_results", "false"),
+            ])
             .timeout(self.query_timeout + Duration::from_secs(10))
             .json(&body)
             .send()
@@ -278,6 +286,9 @@ impl EsClient {
             .collect();
         let mut reply: AsyncEsqlResponse = Self::decode(response).await?;
         reply.result.warnings = warnings;
+        if reply.result.is_partial {
+            reply.result.warnings.insert(0, PARTIAL_WARNING.to_owned());
+        }
         if reply.is_running {
             if let Some(id) = reply.id {
                 self.cancel_async(&id).await;

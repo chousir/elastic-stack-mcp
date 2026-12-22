@@ -105,7 +105,7 @@ cat ~/elastic-mcp/es-role.txt
   cp -rn ~/elastic-stack-mcp/skills/elastic-query-basics ~/elastic-stack-mcp/examples/suricata/skills/* ~/elastic-mcp-config/skills/
   ```
 
-- **預期結果**：`~/elastic-mcp-config` 有 `datasets.yaml`，`skills` 中有 `elastic-query-basics`、`pipeline-ip-cross-protocol` 與 `pipeline-security-sweep`。這些檔案由你維護，playbook 只讀取
+- **預期結果**：`~/elastic-mcp-config` 有 `datasets.yaml`，`skills` 中有 `elastic-query-basics`、`pipeline-ip-cross-protocol`、`pipeline-security-sweep` 與 `pipeline-ip-topology`。這些檔案由你維護，playbook 只讀取
 - **失敗時**：找不到來源時，確認第 1.2 步的 repo 在 `~/elastic-stack-mcp`
 
 ### 3.2 填寫變數
@@ -191,6 +191,7 @@ docker compose run --rm opencode
 
 ```text
 用 pipeline-ip-cross-protocol 分析 203.0.113.10 過去 24 小時的活動
+用 pipeline-ip-topology 從 203.0.113.10 展開 2 層通聯
 ```
 
 `opencode.json` 由 playbook 產生；個人設定放在 `~/elastic-mcp/opencode/home/.config/opencode/`。
