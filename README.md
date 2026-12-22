@@ -20,7 +20,7 @@
 
 | 目錄 | 資料 |
 | :--- | :--- |
-| `examples/suricata/` | Suricata 8 原生 EVE 事件，5 個索引；含 pipeline「給 IP，查五個協定並依連線串成時間軸」 |
+| `examples/suricata/` | Suricata 8 原生 EVE 事件，5 個索引；含兩個 pipeline：「給 IP，查五個協定並依連線串成時間軸」與「一段時間內的多項資安巡檢」 |
 | `examples/orders/` | 訂單、出貨，以及沒有時間欄位的商品主檔 |
 
 查詢時：client 把 Skill 的名稱與描述交給模型 → 模型載入符合的 pipeline → 模型決定呼叫哪個 es-mcp 工具 → es-mcp 檢查後以唯讀帳號查 Elasticsearch → 結果回到模型整理成報告。

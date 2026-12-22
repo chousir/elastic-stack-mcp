@@ -528,6 +528,24 @@ async fn tools_work_against_real_elasticsearch() {
     for expected in ["203.0.113.10", "ET SCAN Nmap Scripting Engine"] {
         assert!(output.contains(expected), "{expected:?} in\n{output}");
     }
+    let (_, output) = skills
+        .iter()
+        .find(|(name, _)| name == "pipeline-security-sweep")
+        .expect("sweep skill");
+    for expected in [
+        "ET WEB_SERVER Webshell Access",
+        "198.51.100.50",
+        "/uploads/img.php",
+        "invoice.pdf.exe",
+        "192.0.2.99",
+        "3DES",
+    ] {
+        assert!(output.contains(expected), "{expected:?} in\n{output}");
+    }
+    assert!(
+        !output.contains("192.0.2.50"),
+        "below the brute-force threshold\n{output}"
+    );
     println!("✓ documented ES|QL blocks run");
 }
 

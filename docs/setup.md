@@ -97,7 +97,7 @@ cat ~/elastic-mcp/es-role.txt
 ### 3.1 準備 datasets.yaml 與 Skill
 
 - **執行位置**：部署主機
-- **指令**：以 `examples/suricata` 為例；已經有自己的檔案時略過。其他資料依 [real-env-adaptation.md](real-env-adaptation.md) 建立。
+- **指令**：以 `examples/suricata` 為例；已經有自己的檔案時略過。其他資料依 [real-env-adaptation.md](real-env-adaptation.md) 建立：產生草稿後，可以用本地 LLM 補欄位說明與找關聯鍵（該文件第 2 節）。
 
   ```bash
   mkdir -p ~/elastic-mcp-config/skills
@@ -105,7 +105,7 @@ cat ~/elastic-mcp/es-role.txt
   cp -rn ~/elastic-stack-mcp/skills/elastic-query-basics ~/elastic-stack-mcp/examples/suricata/skills/* ~/elastic-mcp-config/skills/
   ```
 
-- **預期結果**：`~/elastic-mcp-config` 有 `datasets.yaml`，`skills` 中有 `elastic-query-basics` 與 `pipeline-ip-cross-protocol`。這些檔案由你維護，playbook 只讀取
+- **預期結果**：`~/elastic-mcp-config` 有 `datasets.yaml`，`skills` 中有 `elastic-query-basics`、`pipeline-ip-cross-protocol` 與 `pipeline-security-sweep`。這些檔案由你維護，playbook 只讀取
 - **失敗時**：找不到來源時，確認第 1.2 步的 repo 在 `~/elastic-stack-mcp`
 
 ### 3.2 填寫變數
@@ -201,10 +201,10 @@ docker compose run --rm opencode
 docker compose exec hermes hermes
 ```
 
-排程，每天 9 點執行：
+排程，每天 9 點巡檢前 24 小時：
 
 ```bash
-docker compose exec hermes hermes cron create --skill pipeline-ip-cross-protocol "0 9 * * *" "分析 203.0.113.10 過去 24 小時的活動"
+docker compose exec hermes hermes cron create --skill pipeline-security-sweep "0 9 * * *" "巡檢過去 24 小時，內部網域 corp.example"
 docker compose exec hermes hermes cron list
 ```
 
@@ -234,7 +234,7 @@ kubectl -n elastic-mcp port-forward service/open-webui 3000:8080
 
 ### 新增資料集
 
-1. 產生草稿，補上說明後合併到 `datasets.yaml`：見 [real-env-adaptation.md](real-env-adaptation.md)。
+1. 產生草稿，合併到 `datasets.yaml`，再用本地 LLM 補說明與找關聯鍵，檢查後貼回：見 [real-env-adaptation.md](real-env-adaptation.md) 第 1、2 節。
 2. 把新的索引加到 Kibana 的 role（第 2 步）。
 3. 重跑 playbook。`datasets.yaml` 有變更時會重新啟動 es-mcp。
 

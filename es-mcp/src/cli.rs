@@ -1,6 +1,6 @@
 //! Subcommands for writing and checking `datasets.yaml`. Results go to stdout.
 
-use std::process::ExitCode;
+use std::{collections::BTreeMap, process::ExitCode};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::json;
@@ -178,12 +178,21 @@ async fn check_datasets(es: &EsClient, catalog: &Catalog) -> Result<ExitCode> {
     } else {
         println!("  ok: 權限只有 datasets.yaml 中索引的 read 與 view_index_metadata");
     }
+    let mut owners: BTreeMap<String, &str> = BTreeMap::new();
     for (name, def) in &catalog.datasets {
         match check_dataset(es, catalog, name, def).await {
-            Ok((summary, warnings)) => {
+            Ok((summary, warnings, indices)) => {
                 println!("  ok: {name}：{summary}");
                 for warning in warnings {
                     println!("  警告: {name}：{warning}");
+                }
+                for index in indices {
+                    if let Some(other) = owners.insert(index.clone(), name) {
+                        failed = true;
+                        println!(
+                            "  失敗: {name}：索引 {index} 也屬於資料集 {other}（例如 alias 指向同一個索引）；一個索引只能屬於一個資料集"
+                        );
+                    }
                 }
             }
             Err(error) => {
@@ -252,7 +261,7 @@ async fn check_dataset(
     catalog: &Catalog,
     name: &str,
     def: &DatasetDef,
-) -> Result<(String, Vec<String>)> {
+) -> Result<(String, Vec<String>, Vec<String>)> {
     let caps = es.field_caps(&def.index, "*", None).await?;
     ensure!(
         !caps.indices.is_empty(),
@@ -311,7 +320,7 @@ async fn check_dataset(
         caps.indices.len(),
         def.time_field.as_deref().unwrap_or("無")
     );
-    Ok((summary, warnings))
+    Ok((summary, warnings, caps.indices))
 }
 
 #[cfg(test)]

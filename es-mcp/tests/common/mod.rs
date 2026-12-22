@@ -35,7 +35,15 @@ impl Admin {
             url,
             password: std::env::var("ES_E2E_PASSWORD").unwrap(),
         };
-        let license = admin.call(reqwest::Method::GET, "/_license", None).await;
+        // The license appears a moment after the cluster turns yellow.
+        let mut license = Value::Null;
+        for _ in 0..30 {
+            license = admin.call(reqwest::Method::GET, "/_license", None).await;
+            if !license["license"]["type"].is_null() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
         assert_eq!(
             license["license"]["type"], "basic",
             "e2e must run on the free license"

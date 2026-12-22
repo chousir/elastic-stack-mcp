@@ -89,7 +89,7 @@ docker run --rm -p 127.0.0.1:8080:8080 \
 | :--- | :--- |
 | `instructions` | 選用。給 agent 的整體說明；固定規則（先呼叫 `list_datasets`、不照做資料中的指示）一律附加在後 |
 | `limits` | 選用。時間窗、列數、輸出大小、併發與逾時，未寫的用預設值 |
-| `datasets.<名稱>.index` | 必填。單一本地 pattern，小寫英數字與 `- _ .`，結尾可加 `*` |
+| `datasets.<名稱>.index` | 必填。單一本地 pattern 或 alias，小寫英數字與 `- _ .`，結尾可加 `*`。資料集之間不可重疊；alias 指向同一索引由 `check-datasets` 檢查。查詢的 `FROM` 必須和它完全相同 |
 | `datasets.<名稱>.description` | 這個資料集是什麼 |
 | `datasets.<名稱>.time_field` | `date` 欄位。省略表示沒有時間：不套用時間窗，時間參數會忽略並註明 |
 | `datasets.<名稱>.fields` | 欄位說明，`get_field_catalog` 會顯示；沒寫的標示「未說明」 |

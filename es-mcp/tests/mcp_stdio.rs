@@ -279,3 +279,70 @@ fn check_datasets_offline_needs_no_elasticsearch() {
     let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(summary["datasets"]["orders"]["time_field"], "ordered_at");
 }
+
+#[test]
+fn check_datasets_fails_when_two_datasets_resolve_to_one_index() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let es = rt.block_on(async {
+        let es = MockServer::start().await;
+        let reply = |body: Value| ResponseTemplate::new(200).set_body_json(body);
+        Mock::given(method("GET"))
+            .and(path("/_security/_authenticate"))
+            .respond_with(reply(
+                json!({ "username": "reader", "authentication_type": "realm" }),
+            ))
+            .mount(&es)
+            .await;
+        let read = json!({ "read": true, "view_index_metadata": true });
+        Mock::given(method("POST"))
+            .and(path("/_security/user/_has_privileges"))
+            .respond_with(reply(json!({
+                "cluster": {}, "index": { "fw-all": read, "fw-a-*": read }
+            })))
+            .mount(&es)
+            .await;
+        for index in ["fw-all", "fw-a-*"] {
+            Mock::given(method("GET"))
+                .and(path(format!("/{index}/_field_caps")))
+                .respond_with(reply(json!({ "indices": ["fw-a-000001"], "fields": {} })))
+                .mount(&es)
+                .await;
+        }
+        Mock::given(method("POST"))
+            .and(path("/_query/async"))
+            .respond_with(reply(json!({
+                "is_running": false,
+                "columns": [{ "name": "n", "type": "long" }],
+                "values": [[3]]
+            })))
+            .mount(&es)
+            .await;
+        es
+    });
+    let dir = std::env::temp_dir().join(format!("es-mcp-alias-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("datasets.yaml"),
+        "datasets:\n  all:\n    index: fw-all\n  fw_a:\n    index: \"fw-a-*\"\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_es-mcp"))
+        .arg("check-datasets")
+        .env_clear()
+        .env("ES_URL", es.uri())
+        .env("ES_API_KEY", "dGVzdDprZXk=")
+        .env("ES_MCP_ALLOW_INSECURE_HTTP", "true")
+        .env("ES_MCP_CONFIG_DIR", &dir)
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(!output.status.success(), "{stdout}");
+    assert!(
+        stdout.contains("失敗: fw_a：索引 fw-a-000001 也屬於資料集 all"),
+        "{stdout}"
+    );
+}

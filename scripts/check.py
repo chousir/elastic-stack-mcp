@@ -66,6 +66,10 @@ def outside_fences(text: str) -> str:
     return re.sub(r"^\s*```[^\n]*\n.*?^\s*```", "", text, flags=re.M | re.S)
 
 
+def config_keys() -> set[str]:
+    return set(re.findall(r"^\s+pub ([a-z_]+):", read("es-mcp/src/config.rs"), re.M))
+
+
 def registered_tools() -> set[str]:
     return set(re.findall(r'name = "([a-z_]+)",\n\s+description', read("es-mcp/src/mcp.rs")))
 
@@ -223,9 +227,10 @@ def check_skills() -> None:
         check_generic_words(name, text)
     for agent in sorted((ROOT / "ansible/roles/opencode/files").glob("*.md")):
         check_generic_words(rel(agent), agent.read_text(encoding="utf-8"))
-    for path in sorted(p for folder in folders for p in folder.rglob("*.md")):
+    keys = config_keys()
+    for path in MARKDOWN:
         for token in set(re.findall(r"`([a-z_]+)`", path.read_text(encoding="utf-8"))):
-            if TOOL_NAME.match(token) and token not in tools:
+            if TOOL_NAME.match(token) and token not in tools | keys:
                 errors.append(f"{rel(path)}: 工具 `{token}` 不存在（es-mcp 註冊的工具：{', '.join(sorted(tools))}）")
 
 

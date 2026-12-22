@@ -268,13 +268,22 @@ impl Catalog {
         self.limits
             .validate()
             .map_err(|(field, message)| Problem::new(&["limits", field], message))?;
-        let mut indices: BTreeMap<&str, &str> = BTreeMap::new();
-        for (name, def) in &self.datasets {
+        for (i, (name, def)) in self.datasets.iter().enumerate() {
             def.validate(name)?;
-            if let Some(other) = indices.insert(&def.index, name) {
+            if let Some((other, earlier)) = self
+                .datasets
+                .iter()
+                .take(i)
+                .find(|(_, d)| patterns_overlap(&d.index, &def.index))
+            {
                 return Err(Problem::new(
                     &["datasets", name, "index"],
-                    format!("索引 {:?} 已由資料集 {other} 使用", def.index),
+                    format!(
+                        "{:?} 與資料集 {other} 的 {:?} 會對應到相同的索引。同一筆資料屬於兩個資料集時，\
+                         一邊的 hidden_fields 可從另一邊讀出，關聯工具也會重複計算。\
+                         改成不重疊的 pattern（例如 fw-* 拆成 fw-a-*、fw-b-* 兩個資料集，一起查時用 FROM fw-a-*, fw-b-*），或合併成一個資料集",
+                        def.index, earlier.index
+                    ),
                 ));
             }
         }
@@ -338,21 +347,6 @@ impl Catalog {
         join(self.keys.keys())
     }
 
-    /// Pairs of datasets whose index patterns can match the same index, so
-    /// `hidden_fields` of one can be read through the other.
-    pub fn overlapping(&self) -> Vec<(&str, &str)> {
-        let defs: Vec<_> = self.datasets.iter().collect();
-        let mut found = Vec::new();
-        for (i, (a, x)) in defs.iter().enumerate() {
-            for (b, y) in &defs[i + 1..] {
-                if pattern_covers(&x.index, &y.index) || pattern_covers(&y.index, &x.index) {
-                    found.push((a.as_str(), b.as_str()));
-                }
-            }
-        }
-        found
-    }
-
     /// Up to `n` configured, visible field names of a dataset, for examples.
     pub fn example_fields(&self, dataset: &str, n: usize) -> Vec<&str> {
         let Some(def) = self.datasets.get(dataset) else {
@@ -377,6 +371,10 @@ impl Catalog {
 }
 
 /// Whether the wildcard pattern `a` matches everything `b` matches.
+fn patterns_overlap(a: &str, b: &str) -> bool {
+    a == b || pattern_covers(a, b) || pattern_covers(b, a)
+}
+
 pub fn pattern_covers(a: &str, b: &str) -> bool {
     a.strip_suffix('*')
         .is_some_and(|prefix| b.trim_end_matches('*').starts_with(prefix))
@@ -780,9 +778,7 @@ mod tests {
         for entry in std::fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
             if path.is_dir() {
-                let catalog =
-                    Catalog::load(&path.join("datasets.yaml")).unwrap_or_else(|e| panic!("{e:#}"));
-                assert!(catalog.overlapping().is_empty(), "{}", path.display());
+                Catalog::load(&path.join("datasets.yaml")).unwrap_or_else(|e| panic!("{e:#}"));
                 seen.push(path.file_name().unwrap().to_str().unwrap().to_owned());
             }
         }
@@ -944,10 +940,36 @@ limits:
     }
 
     #[test]
-    fn overlapping_patterns_are_found() {
-        let yaml = format!("{MINIMAL}  all:\n    index: \"fw-*\"\n  web:\n    index: \"web-*\"\n");
-        let catalog = Catalog::from_yaml(&yaml).unwrap();
-        assert_eq!(catalog.overlapping(), [("all", "fw")]);
+    fn overlapping_patterns_are_rejected() {
+        let two = |a: &str, b: &str| {
+            format!("datasets:\n  aa:\n    index: \"{a}\"\n  bb:\n    index: \"{b}\"\n")
+        };
+        for (a, b) in [
+            ("fw-*", "fw-a-*"),
+            ("fw-a*", "fw-ab-*"),
+            ("fw-*", "fw-x"),
+            ("fw-a-*", "fw-*"),
+            ("fw-*", "fw-*"),
+            ("logs", "logs"),
+        ] {
+            let message = error(&two(a, b));
+            assert!(
+                message.contains("第 5 行，datasets.bb.index"),
+                "{a} {b}: {message}"
+            );
+            assert!(
+                message.contains("資料集 aa") && message.contains("hidden_fields"),
+                "{message}"
+            );
+        }
+        for (a, b) in [
+            ("fw-a-*", "fw-ab-*"),
+            ("fw-a", "fw-ab"),
+            ("fw-*", "web-*"),
+            ("logs", "logs-x-*"),
+        ] {
+            assert!(Catalog::from_yaml(&two(a, b)).is_ok(), "{a} {b}");
+        }
     }
 
     #[test]

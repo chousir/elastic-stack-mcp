@@ -1,6 +1,6 @@
 # 建立 datasets.yaml
 
-把自己的索引接上 es-mcp：產生草稿 → 補欄位說明 → 定義關聯鍵 → 撰寫 pipeline Skill → 重跑 playbook。Kibana 的 role 要先包含這些索引，見 [setup.md](setup.md) 第 2 步。每個鍵的意義見 [es-mcp/README.md](../es-mcp/README.md) 的「datasets.yaml」。
+把自己的索引接上 es-mcp：產生草稿 → 用本地 LLM 補說明 → 檢查欄位說明 → 定義關聯鍵 → 撰寫 pipeline Skill → 重跑 playbook。Kibana 的 role 要先包含這些索引，見 [setup.md](setup.md) 第 2 步。每個鍵的意義見 [es-mcp/README.md](../es-mcp/README.md) 的「datasets.yaml」。
 
 > 不要把 `es-mcp/scripts/dev.sh e2e` 指向真實叢集：e2e 會刪除並重建索引與 index template。
 
@@ -30,12 +30,47 @@ docker run --rm --network host --user "$(id -u)" -v "$PWD/es-password:/run/secre
 草稿可以直接啟動 es-mcp。多個資料集時，把各檔 `datasets:` 底下的內容合併到 `datasets_file` 指定的那一份。
 
 - 一個資料集是一組欄位相同的索引；欄位不同的索引分成不同資料集。
+- 名稱不同的索引各設一個資料集。pipeline 要一起查時寫 `FROM fw-a-*, fw-b-*`（兩邊的 `time_field` 要相同），或在 ES 建 alias，把 alias 名稱當 `index`。
+- 查詢的 `FROM` 必須和 `index` 完全相同：設成 `fw-*` 就不能 `FROM fw-a-*`。要分開查時拆成 `fw-a-*`、`fw-b-*` 兩個資料集。
+- 資料集之間的索引不可重疊（例如 `fw-*` 與 `fw-a-*`），alias 指向同一個索引也算；`check-datasets` 會擋。
 - 草稿有多個 `date` 欄位時，註解會列出候選；選事件發生的時間，不選寫入時間。
 - 主檔類（商品、人員、資產）沒有事件時間，省略 `time_field`。
 
-## 2. 補欄位說明
+## 2. 用本地 LLM 補說明
 
-模型只靠說明判斷欄位意思。優先寫：
+讓 opencode 的 `data-analyst` 依實際的值補欄位說明，並找出關聯鍵的候選；資料只在本地模型與 ES 之間傳遞。Open WebUI 的「資料分析」模型也能用，欄位多時用 opencode 較穩定。
+
+1. 把草稿放進 `datasets_file` 指定的 `datasets.yaml`，重跑 playbook。es-mcp 要先認得這個資料集，模型才查得到。
+2. 執行 `docker compose run --rm opencode`，切到 `data-analyst`，貼上下面的 prompt，再附上草稿的 YAML。欄位很多時一次給一個資料集。
+3. 檢查輸出，特別是標「（推測）」與「待確認」的欄位，用第 3 節的原則修正。
+4. 貼回 `datasets.yaml`，重跑 playbook。
+
+```text
+這次是整理 es-mcp 的 datasets.yaml，不是分析工作，不要找或載入 pipeline Skill。
+下面附上 init-dataset 產生的草稿，請依實際資料補上說明。
+
+步驟：
+1. 先呼叫 list_datasets，確認草稿中的資料集都在。
+2. 每個資料集呼叫 get_field_catalog，找出說明空白的欄位。
+3. 對這些欄位逐一呼叫 inspect_field_values（time_range: "7d"；沒有時間欄位的資料集不給時間參數）。
+   數字欄位另用 run_guarded_esql 執行 STATS MIN/MAX 看範圍。
+4. 每個欄位寫一句說明：意思、單位、代碼值各代表什麼、是否多值、編號在什麼範圍內唯一。
+   - 從值推出來的加「（推測）」；看不出來寫「待確認」。
+   - 不要把真實的帳號、email、IP、姓名等值寫進說明，只寫格式；列舉代碼可以列出。
+5. 建議 hidden_fields（單筆很大的欄位）、summary_fields（一眼看懂一筆資料所需的欄位）、
+   top_fields（最多 2 個，可聚合的 keyword、數字或 ip）。
+6. 有兩個以上資料集時，找出格式相同、可能是同一個值的欄位，當作 keys 候選：
+   從 A 取 3 個值，用 run_guarded_esql 在 B 查 `WHERE MV_CONTAINS(<欄位>, <值>) | STATS c = COUNT(*)`，
+   回報命中數，並建議 type（ip、keyword、number）。
+
+輸出：
+- 完整的 YAML（datasets 與 keys），可以直接貼回 datasets.yaml，不要省略任何欄位。
+- 一張表，列出標「（推測）」與「待確認」的欄位，以及判斷依據。
+```
+
+## 3. 檢查欄位說明
+
+模型只靠說明判斷欄位意思。說明要寫到：
 
 | 欄位 | 說明寫什麼 |
 | :--- | :--- |
@@ -52,7 +87,7 @@ docker run --rm --network host --user "$(id -u)" -v "$PWD/es-password:/run/secre
 - `top_fields`：最能描述一組資料的 1～2 個欄位，型別要可聚合（keyword、數字、ip）。
 - `field_aliases`：模型常寫錯的名稱，例如把 ECS 的 `source.ip` 對到 `src_ip`。稽核 log 中反覆出現的不存在欄位可以加進來。
 
-## 3. 定義關聯鍵
+## 4. 定義關聯鍵
 
 同一個值出現在不同資料集、欄位名稱不同時，定義成一個 key：
 
@@ -72,11 +107,11 @@ keys:
 
 欄位要有索引（`get_field_catalog` 的「可搜尋」為 ✓）。text 欄位改用 `.keyword` 子欄位。
 
-## 4. 撰寫 pipeline Skill
+## 5. 撰寫 pipeline Skill
 
 固定的分析工作寫成 `pipeline-<名稱>/SKILL.md`，格式見 [skills/README.md](../skills/README.md)，範例見 [pipeline-ip-cross-protocol](../examples/suricata/skills/pipeline-ip-cross-protocol/SKILL.md)。領域知識與資料陷阱寫在這裡，不寫進通用 Skill。
 
-## 5. 驗證
+## 6. 驗證
 
 重跑 playbook：部署前先檢查 `datasets.yaml` 的格式，有變更時重新啟動 es-mcp，最後與 ES 比對。只想比對時，在部署目錄執行：
 
@@ -117,7 +152,7 @@ for md in sorted(pathlib.Path(root).glob("*/SKILL.md")):
 
 FAIL：依錯誤訊息修正欄位或型別。EMPTY：改 `7d` 重跑；仍為 0 筆時，確認是條件值不符，還是本來就沒有這類資料。
 
-## 6. 依資料量調整 `limits`
+## 7. 依資料量調整 `limits`
 
 以 `time_range: "7d"` 執行 pipeline 的總覽查詢與 `summarize_by_key`，看稽核 log（stderr，`target=audit`）的 `elapsed_ms`：
 

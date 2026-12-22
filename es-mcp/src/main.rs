@@ -31,11 +31,6 @@ async fn main() -> Result<ExitCode> {
     }
 
     let config = AppConfig::from_env()?;
-    for (a, b) in config.catalog.overlapping() {
-        tracing::warn!(
-            "datasets {a} and {b} have overlapping index patterns: hidden_fields of one can be read through the other"
-        );
-    }
     let es = EsClient::new(&config.es, &config.catalog.limits)?;
     tracing::info!(
         es_url = %config.es.url,
