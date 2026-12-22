@@ -179,7 +179,7 @@ cd ~/elastic-mcp
 | 啟動 | `docker compose up -d` |
 | 停止（保留資料） | `docker compose down` |
 | 狀態與 log | `docker compose ps`、`docker compose logs -f es-mcp` |
-| 誰查了什麼 | `docker compose logs es-mcp \| grep '"target":"audit"'` |
+| 誰查了什麼 | `cat es-mcp/audit/audit-$(date -u +%F).jsonl`：每天一檔（UTC 日期），保留 `es_mcp_audit_keep_days` 天。K8s：`kubectl -n elastic-mcp logs -l app.kubernetes.io/name=es-mcp \| grep '"target":"audit"'` |
 
 ### opencode
 
@@ -204,8 +204,14 @@ docker compose exec hermes hermes
 排程，每天 9 點巡檢前 24 小時：
 
 ```bash
-docker compose exec hermes hermes cron create --skill pipeline-security-sweep "0 9 * * *" "巡檢過去 24 小時，內部網域 corp.example"
+docker compose exec hermes hermes cron create --deliver local --skill pipeline-security-sweep "0 9 * * *" "巡檢過去 24 小時，內部網域 corp.example"
 docker compose exec hermes hermes cron list
+```
+
+每次執行的報告存成 Markdown：`~/elastic-mcp/hermes/data/cron/output/<排程 ID>/<日期_時間>.md`，內容是排程的提示與完整回覆。每個排程保留最新的 `hermes_report_keep` 份，檔案只有執行 playbook 的使用者能讀。
+
+```bash
+ls -t ~/elastic-mcp/hermes/data/cron/output/*/*.md | head
 ```
 
 Hermes 的設定是 `~/elastic-mcp/hermes/data/config.yaml`，可以自行修改。只有 `main.yml` 中相關的變數改變時，playbook 才會換成新的設定，舊檔備份在同一目錄。

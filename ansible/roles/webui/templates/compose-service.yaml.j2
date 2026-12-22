@@ -1,5 +1,6 @@
   open-webui:
     image: {{ webui_image | to_json }}
+    logging: *logging
     restart: unless-stopped
     ports:
       - "{{ webui_bind }}:{{ webui_port }}:8080"

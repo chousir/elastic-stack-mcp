@@ -1,6 +1,10 @@
 # 由 ansible 產生，重跑 playbook 會覆寫。在這個目錄用 docker compose 操作。
 name: elastic-mcp
 
+x-logging: &logging
+  driver: json-file
+  options: { max-size: 10m, max-file: "5" }
+
 services:
 {% for role in compose_roles %}
 {% include 'roles/' ~ role ~ '/templates/compose-service.yaml.j2' %}

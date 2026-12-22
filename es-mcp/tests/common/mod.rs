@@ -191,6 +191,7 @@ pub fn esql_params(query: &str, time_range: Option<&str>) -> EsqlParams {
         time_from: None,
         time_to: None,
         max_rows: None,
+        params: None,
     }
 }
 
@@ -231,9 +232,16 @@ pub async fn run_skill_blocks(
         };
         let mut output = String::new();
         for block in text.split("```esql\n").skip(1) {
-            let query = block.split("```").next().unwrap();
+            let (query, after) = block.split_once("```").unwrap();
             let query = query.lines().map(str::trim).collect::<Vec<_>>().join("\n");
-            match esql::run(es, catalog, &esql_params(query.trim(), Some("24h")), now).await {
+            let mut params = esql_params(query.trim(), Some("24h"));
+            params.params = after
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .and_then(|l| l.strip_prefix("參數：`")?.strip_suffix('`'))
+                .map(|json| serde_json::from_str(json).expect("參數 line is a JSON object"));
+            match esql::run(es, catalog, &params, now).await {
                 Ok(out) => output.push_str(&out.text),
                 Err(e) => panic!("{}: ES|QL block failed: {e}\n{query}", folder.display()),
             }

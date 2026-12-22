@@ -44,7 +44,7 @@ airgap 內設 `ES_MCP_OFFLINE=1`：使用已載入的 `es-mcp:deps`，建置時�
 
 ## 傳輸模式
 
-同一個映像，用 `ES_MCP_TRANSPORT` 切換。所有 log（含稽核 `target=audit`）都寫 stderr。
+同一個映像，用 `ES_MCP_TRANSPORT` 切換。所有 log（含稽核 `target=audit`）都寫 stderr；設定 `ES_MCP_AUDIT_DIR` 時，稽核另外寫成每日一檔的 JSONL。
 
 | 模式 | 用途 | client 身分 |
 | :--- | :--- | :--- |
@@ -79,6 +79,8 @@ docker run --rm -p 127.0.0.1:8080:8080 \
 | `ES_MCP_ALLOWED_HOSTS` | http | 允許的 `Host`，預設 `localhost,127.0.0.1,::1` |
 | `ES_MCP_LISTEN` | http | 預設 `0.0.0.0:8080` |
 | `ES_MCP_CLIENT_NAME` | stdio | 稽核 log 的 client 名稱，預設 `stdio` |
+| `ES_MCP_AUDIT_DIR` | 兩者 | 選用。稽核另寫到此目錄的 `audit-YYYY-MM-DD.jsonl`（UTC 日期），每行一次工具呼叫。目錄不可寫時啟動失敗 |
+| `ES_MCP_AUDIT_KEEP_DAYS` | 兩者 | 稽核檔保留天數（含當天），1～3650，預設 90；換日時刪除更舊的檔案 |
 | `ES_MCP_ALLOW_INSECURE_HTTP` | 兩者 | 只限 e2e 與測試：允許 `http://` 的 `ES_URL` |
 
 ## datasets.yaml
@@ -129,6 +131,7 @@ docker run --rm -p 127.0.0.1:8080:8080 \
 `run_guarded_esql` 護欄：
 
 - 索引白名單；`FROM` 之後的指令限白名單（擋 FORK、ENRICH、LOOKUP、COMPLETION 等）。
+- `params`：查詢中的 `?名稱` 以 ES|QL 參數送出，值只能是字串、數字或布林；用到與提供的名稱必須一致，`??`（欄位名稱參數）一律拒絕。
 - 只能查 `datasets` 中的索引；一次查多個資料集時，時間欄位必須相同。
 - `field_aliases` 中的名稱拒絕並提示正確欄位。
 - 明細查詢必須 KEEP；`hidden_fields` 與 `_source` 只能用在 WHERE。

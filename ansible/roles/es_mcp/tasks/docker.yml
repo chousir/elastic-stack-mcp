@@ -32,7 +32,7 @@
     owner: "{{ run_uid }}"
     group: "{{ run_gid }}"
     mode: "0700"
-  loop: [config, secrets]
+  loop: [config, secrets, audit]
 
 - name: 複製 datasets.yaml
   ansible.builtin.copy:

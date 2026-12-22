@@ -1,5 +1,6 @@
   es-mcp:
     image: {{ es_mcp_image | to_json }}
+    logging: *logging
     restart: unless-stopped
     user: "{{ run_uid }}:{{ run_gid }}"
     read_only: true
@@ -27,6 +28,9 @@
       ES_MCP_CLIENT_TOKENS_FILE: /run/secrets/tokens
 {% endif %}
       ES_MCP_ALLOWED_HOSTS: localhost,127.0.0.1,es-mcp
+      ES_MCP_AUDIT_DIR: /var/log/es-mcp
+      ES_MCP_AUDIT_KEEP_DAYS: "{{ es_mcp_audit_keep_days }}"
     volumes:
       - { type: bind, source: ./es-mcp/config, target: /etc/es-mcp, read_only: true, bind: { create_host_path: false } }
       - { type: bind, source: ./es-mcp/secrets, target: /run/secrets, read_only: true, bind: { create_host_path: false } }
+      - { type: bind, source: ./es-mcp/audit, target: /var/log/es-mcp, bind: { create_host_path: false } }

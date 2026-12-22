@@ -1,6 +1,7 @@
   opencode:
     profiles: [cli] # 不常駐：docker compose run --rm opencode
     image: {{ opencode_image | to_json }}
+    logging: *logging
     user: "{{ run_uid }}:{{ run_gid }}"
     working_dir: /work
     stdin_open: true

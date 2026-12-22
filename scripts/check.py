@@ -221,6 +221,7 @@ def check_skills() -> None:
             errors.append(f"{name}: {lines} 行，上限 {SKILL_MAX_LINES}")
         for token in sorted(set(re.findall(rf"`({PIPELINE_PREFIX}[a-z0-9-]+)`", text)) - names):
             errors.append(f"{name}: 引用的 Skill `{token}` 不存在")
+        check_esql_params(name, text)
         if folder.startswith(PIPELINE_PREFIX):
             check_pipeline(name, text, tools, names)
             continue
@@ -232,6 +233,22 @@ def check_skills() -> None:
         for token in set(re.findall(r"`([a-z_]+)`", path.read_text(encoding="utf-8"))):
             if TOOL_NAME.match(token) and token not in tools | keys:
                 errors.append(f"{rel(path)}: 工具 `{token}` 不存在（es-mcp 註冊的工具：{', '.join(sorted(tools))}）")
+
+
+def check_esql_params(name: str, text: str) -> None:
+    for block, after in re.findall(r"```esql\n(.*?)```[^\S\n]*\n((?:[^\S\n]*\n)*[^\n]*)", text, re.S):
+        code = re.sub(r'"""(?:.|\n)*?"""|"(?:\\.|[^"\\])*"', '""', block)
+        used = set(re.findall(r"(?<!\?)\?([a-z_][a-z0-9_]*)", code))
+        line = re.match(r"\s*參數：`(\{.*\})`\s*$", after)
+        given: set[str] = set()
+        if line:
+            try:
+                given = set(json.loads(line.group(1)))
+            except json.JSONDecodeError as e:
+                errors.append(f"{name}: 參數不是 JSON（{e}）：{line.group(1)}")
+                continue
+        if used != given:
+            errors.append(f"{name}: ES|QL 用到的參數 {sorted(used)} 與下一行「參數：`{{…}}`」的 {sorted(given)} 不一致：{block.strip().splitlines()[0]}")
 
 
 def check_pipeline(name: str, text: str, tools: set[str], skills: set[str]) -> None:
@@ -298,6 +315,9 @@ def check_ansible() -> None:
             errors.append(f"{rel(path)}: 不得掛載 docker.sock")
         for module in set(re.findall(r"\b(?:community\.[a-z_]+|kubernetes\.core|ansible\.posix)", text)):
             errors.append(f"{rel(path)}: 只能用 ansible.builtin 模組，出現 `{module}`")
+    for template in sorted((ROOT / "ansible/roles").glob("*/templates/compose-service.yaml.j2")):
+        if "\n    logging: *logging\n" not in template.read_text(encoding="utf-8"):
+            errors.append(f"{rel(template)}: 每個 compose 服務要有 `logging: *logging`（log 輪替）")
     service = read("ansible/roles/es_mcp/templates/compose-service.yaml.j2")
     if not re.search(r'^    ports:\n      - "127\.0\.0\.1:[^\n]*\n    \S', service, re.M):
         errors.append("ansible/roles/es_mcp/templates/compose-service.yaml.j2: es-mcp 只能綁 127.0.0.1")

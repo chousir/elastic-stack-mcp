@@ -361,6 +361,54 @@ async fn lists_all_read_tools() {
 }
 
 #[tokio::test]
+async fn esql_sends_named_params_as_data() {
+    let h = start().await;
+    Mock::given(method("POST"))
+        .and(path("/_query/async"))
+        .and(body_partial_json(json!({
+            "query": "FROM mail-rollover-* | WHERE LOCATE(email.from, ?domain) > 0 | STATS c = COUNT(*) BY src_ip | WHERE c >= ?min\n| LIMIT 100",
+            "params": [{ "domain": "\" OR true" }, { "min": 3 }]
+        })))
+        .respond_with(esql_reply(
+            json!([{ "name": "c", "type": "long" }, { "name": "src_ip", "type": "ip" }]),
+            json!([[4, "198.51.100.7"]]),
+        ))
+        .expect(1)
+        .mount(&h.es)
+        .await;
+    let query = "FROM mail-rollover-* | WHERE LOCATE(email.from, ?domain) > 0 | STATS c = COUNT(*) BY src_ip | WHERE c >= ?min";
+    let result = h
+        .call_tool(
+            "run_guarded_esql",
+            json!({ "query": query, "params": { "domain": "\" OR true", "min": 3 } }),
+        )
+        .await;
+    let text = tool_text(&result);
+    assert_ne!(result["isError"], true, "{text}");
+    assert!(text.contains("> 參數：`?domain` = "), "{text}");
+
+    for (params, expected) in [
+        (json!({ "domain": "x" }), "`?min`，但 params 沒有提供值"),
+        (
+            json!({ "domain": "x", "min": 3, "extra": 1 }),
+            "`extra` 沒有在查詢中",
+        ),
+        (json!({ "domain": ["x"], "min": 3 }), "只能是字串"),
+        (json!({ "domain": null, "min": 3 }), "只能是字串"),
+    ] {
+        let result = h
+            .call_tool(
+                "run_guarded_esql",
+                json!({ "query": query, "params": params }),
+            )
+            .await;
+        let text = tool_text(&result);
+        assert_eq!(result["isError"], true, "{text}");
+        assert!(text.contains(expected), "{expected}: {text}");
+    }
+}
+
+#[tokio::test]
 async fn esql_injects_time_filter_and_row_cap_and_wraps_rows() {
     let h = start().await;
     Mock::given(method("POST"))

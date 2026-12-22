@@ -42,6 +42,8 @@ pub struct Analysis {
     pub time_field: Option<String>,
     /// The query aggregates with `STATS` (allows the longer time window).
     pub has_stats: bool,
+    /// Named parameters the query uses.
+    pub params: BTreeSet<String>,
 }
 
 /// Processing commands allowed after `FROM`; everything else (FORK, COMPLETION,
@@ -120,6 +122,10 @@ pub fn analyze(query: &str, catalog: &Catalog) -> Result<Analysis, Rejection> {
         datasets,
         time_field,
         has_stats,
+        params: commands
+            .iter()
+            .flat_map(|c| c.params.iter().cloned())
+            .collect(),
     })
 }
 
@@ -525,6 +531,8 @@ struct Command {
     identifiers: Vec<String>,
     /// Command text with string literals emptied to `""`.
     code: String,
+    /// Named parameters (`?name`), filled from the tool's `params`.
+    params: Vec<String>,
 }
 
 impl Command {
@@ -598,6 +606,31 @@ fn lex(query: &str) -> Result<Vec<Command>, Rejection> {
                 current.code.extend(&chars[i..=end]);
                 i = end + 1;
             }
+            '?' => {
+                let start = i + 1;
+                let end = (start..chars.len())
+                    .find(|&j| !(chars[j].is_ascii_alphanumeric() || chars[j] == '_'))
+                    .unwrap_or(chars.len());
+                let name: String = chars[start..end].iter().collect();
+                if chars.get(start) == Some(&'?') {
+                    return Err(Rejection::new(
+                        "param_identifier",
+                        "不可用 `??` 把參數當成欄位名稱；欄位名稱直接寫在查詢中，參數只用於值。",
+                    ));
+                }
+                if !is_param_name(&name) {
+                    return Err(Rejection::new(
+                        "param_name",
+                        "參數要寫成 `?名稱`（小寫英數字與 _，不以數字開頭），值放在 params，例如 `?internal_domain`。",
+                    ));
+                }
+                current.text.push('?');
+                current.text.push_str(&name);
+                current.code.push('?');
+                current.code.push_str(&name);
+                current.params.push(name);
+                i = end;
+            }
             c if c.is_ascii_alphabetic() || c == '_' || c == '@' => {
                 let start = i;
                 while i < chars.len()
@@ -620,6 +653,13 @@ fn lex(query: &str) -> Result<Vec<Command>, Rejection> {
         return Err(Rejection::new("syntax", "括號沒有成對（少了 `)`）。"));
     }
     Ok(commands)
+}
+
+pub fn is_param_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
 /// Index of the closing `"` of a single-quoted-style string starting at `from`.
@@ -653,6 +693,31 @@ mod tests {
 
     fn rule(q: &str) -> &'static str {
         analyze(q, &catalog()).unwrap_err().rule
+    }
+
+    #[test]
+    fn named_params_are_values_only() {
+        let a = "FROM alert-rollover-* | ";
+        let analysis = ok(&format!(
+            "{a}WHERE src_ip == ?ip AND alert.signature LIKE \"?not_a_param\" | STATS c = COUNT(*) BY dest_ip | WHERE c >= ?min_count"
+        ));
+        assert_eq!(
+            analysis
+                .params
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["ip", "min_count"]
+        );
+        for (query, expected) in [
+            ("WHERE src_ip == ? | KEEP src_ip", "param_name"),
+            ("WHERE src_ip == ?Ip | KEEP src_ip", "param_name"),
+            ("WHERE src_ip == ?1 | KEEP src_ip", "param_name"),
+            ("KEEP ??field", "param_identifier"),
+            ("STATS c = COUNT(*) BY ??field", "param_identifier"),
+        ] {
+            assert_eq!(rule(&format!("{a}{query}")), expected, "{query}");
+        }
     }
 
     #[test]
@@ -706,7 +771,8 @@ mod tests {
             Analysis {
                 datasets: vec!["alert".into()],
                 time_field: Some("@timestamp".into()),
-                has_stats: true
+                has_stats: true,
+                params: BTreeSet::new(),
             }
         );
         let a = ok("from http-rollover-*, alert-rollover-* metadata _index | KEEP src_ip, _index");

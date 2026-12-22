@@ -25,6 +25,8 @@ vllm_context_length: 65536
 webui_enabled: true
 # 要部署 Hermes 時填 true（只在本機 Docker）
 hermes_enabled: true
+# 每個 Hermes 排程保留的報告份數（部署目錄的 hermes/data/cron/output/<排程 ID>/<時間>.md）
+hermes_report_keep: 90
 # 要部署 opencode 時填 true（只在本機 Docker）
 opencode_enabled: true
 
@@ -43,6 +45,8 @@ webui_image: ghcr.io/open-webui/open-webui:v0.14.0
 hermes_image: nousresearch/hermes-agent:v1.0.1
 # opencode 映像
 opencode_image: ghcr.io/anomalyco/opencode:1.19.6
+# es-mcp 稽核檔（部署目錄的 es-mcp/audit/audit-日期.jsonl）保留天數；K8s 的稽核看 Pod 的 log
+es_mcp_audit_keep_days: 90
 # es-mcp 在本機的 port，只綁 127.0.0.1
 es_mcp_port: 8080
 # Open WebUI 在本機綁定的位址；0.0.0.0 開放其他電腦連線

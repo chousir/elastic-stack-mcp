@@ -1,5 +1,6 @@
   hermes:
     image: {{ hermes_image | to_json }}
+    logging: *logging
     restart: unless-stopped
     command: [gateway, run]
     extra_hosts: {{ docker_extra_hosts | to_json }}

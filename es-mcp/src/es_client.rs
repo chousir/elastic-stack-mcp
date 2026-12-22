@@ -235,8 +235,8 @@ impl EsClient {
         self.esql_with_params(query, filter, Vec::new()).await
     }
 
-    /// Like [`esql`](Self::esql) with positional `?` parameters: user-supplied
-    /// values travel as data, never as query text.
+    /// Like [`esql`](Self::esql) with `?` parameters (positional values, or
+    /// `{"name": value}` objects for `?name`): values travel as data, never as query text.
     pub async fn esql_with_params(
         &self,
         query: &str,

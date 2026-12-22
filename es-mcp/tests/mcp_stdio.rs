@@ -25,9 +25,10 @@ struct Server {
 }
 
 impl Server {
-    fn start(es_url: &str) -> Self {
+    fn start(es_url: &str, audit_dir: &std::path::Path) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_es-mcp"))
             .env_clear()
+            .env("ES_MCP_AUDIT_DIR", audit_dir)
             .env("ES_MCP_TRANSPORT", "stdio")
             .env("ES_MCP_CLIENT_NAME", CLIENT)
             .env("ES_URL", es_url)
@@ -117,7 +118,9 @@ fn stdio_serves_tools_with_json_rpc_only_on_stdout() {
         es
     });
 
-    let mut server = Server::start(&es.uri());
+    let audit_dir = std::env::temp_dir().join(format!("es-mcp-stdio-audit-{}", std::process::id()));
+    std::fs::create_dir_all(&audit_dir).unwrap();
+    let mut server = Server::start(&es.uri(), &audit_dir);
     let init = server.request(
         1,
         "initialize",
@@ -173,6 +176,19 @@ fn stdio_serves_tools_with_json_rpc_only_on_stdout() {
         .unwrap_or_else(|| panic!("no audit record on stderr:\n{stderr}"));
     assert_eq!(audit["fields"]["client"], CLIENT, "{audit}");
     assert_eq!(audit["fields"]["tool"], "get_field_catalog", "{audit}");
+
+    let files: Vec<_> = std::fs::read_dir(&audit_dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(files.len(), 1, "{files:?}");
+    let text = std::fs::read_to_string(&files[0]).unwrap();
+    let record: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+    assert_eq!(record["client"], CLIENT, "{record}");
+    assert_eq!(record["tool"], "get_field_catalog", "{record}");
+    assert_eq!(record["args"]["dataset"], "alert", "{record}");
+    assert_eq!(record["outcome"], "ok", "{record}");
+    std::fs::remove_dir_all(&audit_dir).unwrap();
 }
 
 #[test]

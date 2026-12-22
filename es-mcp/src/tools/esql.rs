@@ -5,18 +5,19 @@
 //! comes back as a compact table wrapped as untrusted data and kept within a
 //! character budget.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 use super::{ToolError, ToolOutput, cell_text, warnings_note};
 use crate::{
     config::{Catalog, Limits, is_same_or_child},
     es_client::{EsClient, EsqlResult},
     esql_guard,
-    formatter::{Table, untrusted_block},
+    formatter::{Table, escape_cell, untrusted_block},
     timewin::{TimeWindow, WindowArgs},
 };
 
@@ -26,7 +27,8 @@ FROM 之後只能用 WHERE、EVAL、STATS、KEEP、DROP、RENAME、SORT、LIMIT�
 沒有 STATS 的明細查詢必須用 KEEP 列出欄位。\
 不要在查詢裡寫時間條件：用 time_range（例如 1h、24h、7d）或 time_from / time_to 指定；未指定時明細預設最近 {default_raw}、STATS 預設最近 {default_stats}。\
 時間上限：明細 {raw_max}、STATS {stats_max}；資料集沒有時間欄位時忽略時間參數。建議先用 STATS 看分布，再用 KEEP 拉少量明細。\
-預設回傳 {default_rows} 列（max_rows 上限 {max_rows}）。欄位名稱由 get_field_catalog 取得，不要猜。";
+預設回傳 {default_rows} 列（max_rows 上限 {max_rows}）。欄位名稱由 get_field_catalog 取得，不要猜。\
+使用者給的值（網域、門檻、關鍵字等）寫成 `?名稱`，值放在 params，不要直接寫進查詢字串。";
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct EsqlParams {
@@ -46,6 +48,84 @@ pub struct EsqlParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("minimum" = 1))]
     pub max_rows: Option<u16>,
+    /// 查詢中 `?名稱` 的值，例如 {"internal_domain": "corp.example", "threshold": 5}；值只能是字串、數字或布林。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub params: Option<BTreeMap<String, Value>>,
+}
+
+const MAX_PARAMS: usize = 20;
+const MAX_PARAM_CHARS: usize = 1024;
+
+/// Checks `params` against the `?name`s in the query and returns them in the
+/// ES|QL request form `[{"name": value}]`.
+fn named_params(
+    used: &BTreeSet<String>,
+    given: Option<&BTreeMap<String, Value>>,
+) -> Result<Vec<Value>, ToolError> {
+    let empty = BTreeMap::new();
+    let given = given.unwrap_or(&empty);
+    let reject = |message: String| ToolError::Rejected {
+        rule: "params",
+        message,
+    };
+    if given.len() > MAX_PARAMS {
+        return Err(reject(format!("params 最多 {MAX_PARAMS} 個。")));
+    }
+    let missing: Vec<&str> = used
+        .iter()
+        .filter(|n| !given.contains_key(*n))
+        .map(String::as_str)
+        .collect();
+    if !missing.is_empty() {
+        return Err(reject(format!(
+            "查詢用到 {}，但 params 沒有提供值。",
+            missing
+                .iter()
+                .map(|n| format!("`?{n}`"))
+                .collect::<Vec<_>>()
+                .join("、")
+        )));
+    }
+    let mut out = Vec::new();
+    for (name, value) in given {
+        if !esql_guard::is_param_name(name) {
+            return Err(reject(format!(
+                "params 的名稱 `{}` 只能用小寫英數字與 _，不以數字開頭。",
+                escape_cell(name, 40)
+            )));
+        }
+        if !used.contains(name) {
+            return Err(reject(format!(
+                "params 的 `{name}` 沒有在查詢中以 `?{name}` 使用；刪除它或在查詢中使用。"
+            )));
+        }
+        let ok = match value {
+            Value::String(s) => s.chars().count() <= MAX_PARAM_CHARS,
+            Value::Number(_) | Value::Bool(_) => true,
+            _ => false,
+        };
+        if !ok {
+            return Err(reject(format!(
+                "params 的 `{name}` 只能是字串（最多 {MAX_PARAM_CHARS} 字元）、數字或布林。"
+            )));
+        }
+        out.push(json!({ name.as_str(): value }));
+    }
+    Ok(out)
+}
+
+fn params_line(given: Option<&BTreeMap<String, Value>>) -> String {
+    match given {
+        Some(given) if !given.is_empty() => format!(
+            "\n> 參數：{}",
+            given
+                .iter()
+                .map(|(n, v)| format!("`?{n}` = `{}`", escape_cell(&v.to_string(), 80)))
+                .collect::<Vec<_>>()
+                .join("、")
+        ),
+        _ => String::new(),
+    }
 }
 
 pub async fn run(
@@ -56,6 +136,7 @@ pub async fn run(
 ) -> Result<ToolOutput, ToolError> {
     let limits = &catalog.limits;
     let analysis = esql_guard::analyze(&params.query, catalog)?;
+    let named = named_params(&analysis.params, params.params.as_ref())?;
 
     let (default, max) = if analysis.has_stats {
         (limits.default_stats_window, limits.stats_max_window)
@@ -101,9 +182,10 @@ pub async fn run(
         .clamp(1, limits.max_rows);
     let executed = esql_guard::with_row_cap(&params.query, max_rows);
     let result = es
-        .esql(
+        .esql_with_params(
             &executed,
             timed.as_ref().map(|(time, window)| window.es_filter(time)),
+            named,
         )
         .await?;
 
@@ -115,10 +197,10 @@ pub async fn run(
     let text = render(
         &result,
         &RenderInput {
-            scope: &timed.map_or_else(
+            scope: &(timed.map_or_else(
                 || args.ignored_note().to_owned(),
                 |(_, window)| format!("時間範圍：{}", window.describe()),
-            ),
+            ) + &params_line(params.params.as_ref())),
             indices: &indices,
             executed: &executed,
             max_rows,

@@ -2,6 +2,7 @@ use std::{net::SocketAddr, process::ExitCode, sync::Arc};
 
 use anyhow::{Context, Result};
 use es_mcp::{
+    audit,
     auth::TokenStore,
     build_router, cli,
     config::{AppConfig, Transport},
@@ -31,6 +32,10 @@ async fn main() -> Result<ExitCode> {
     }
 
     let config = AppConfig::from_env()?;
+    if let Some(files) = &config.audit {
+        audit::init_files(&files.dir, files.keep_days)?;
+        tracing::info!(dir = %files.dir.display(), keep_days = files.keep_days, "writing audit files");
+    }
     let es = EsClient::new(&config.es, &config.catalog.limits)?;
     tracing::info!(
         es_url = %config.es.url,

@@ -21,6 +21,7 @@
 - `description` 寫到能和其他 Skill 區分。
 - ` ```esql ` 區塊會由 `es-mcp/scripts/dev.sh e2e` 在 ES 9.4.2 測試資料上執行；範例值使用測試資料中存在的值。
   只示意結構、不能執行的查詢用 ` ```text `。
+- 查詢中使用者給的值寫成 `?名稱`，區塊下一行寫 `` 參數：`{"名稱": 範例值}` ``（JSON）。e2e 以範例值執行，`scripts/check.py` 檢查兩邊的名稱一致。
 
 ## pipeline Skill
 

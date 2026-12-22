@@ -8,6 +8,9 @@ model:
 skills:
   external_dirs: [/skills]
 
+cron:
+  output_retention: {{ hermes_report_keep | int }}
+
 mcp_servers:
   es:
     url: "${ES_MCP_URL}"

@@ -138,9 +138,14 @@ if len(sys.argv) > 3:
     headers["Authorization"] = "Bearer " + pathlib.Path(sys.argv[3]).read_text().strip()
 for md in sorted(pathlib.Path(root).glob("*/SKILL.md")):
     for block in md.read_text().split("```esql\n")[1:]:
-        q = "\n".join(l.strip() for l in block.split("```")[0].splitlines()).strip()
+        q, after = block.split("```", 1)
+        q = "\n".join(l.strip() for l in q.splitlines()).strip()
+        args = {"query": q, "time_range": "24h", "max_rows": 5}
+        line = next((l.strip() for l in after.splitlines() if l.strip()), "")
+        if line.startswith("參數：`"):
+            args["params"] = json.loads(line.removeprefix("參數：`").removesuffix("`"))
         body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                "params": {"name": "run_guarded_esql", "arguments": {"query": q, "time_range": "24h", "max_rows": 5}}}
+                "params": {"name": "run_guarded_esql", "arguments": args}}
         req = urllib.request.Request(url, json.dumps(body).encode(), headers)
         r = json.load(urllib.request.urlopen(req))["result"]
         text = r["content"][0]["text"]

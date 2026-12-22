@@ -56,6 +56,7 @@ FROM <index-pattern>
 - text 欄位精確比對與彙總用 `.keyword` 子欄位（`get_field_catalog` 會列出）。
 - 多值欄位計數用 `MV_COUNT()`，逐值統計先 `MV_EXPAND`。
 - 數字欄位和數字比較時不加引號。
+- 使用者給的值寫成 `?名稱`，值放在 `params`，例如 `WHERE LOCATE(user.name, ?keyword) > 0` 搭配 `{"keyword": "bob"}`；不要把值拼進查詢字串，也不要用 `??`。
 - 一次查多個資料集時，時間欄位必須相同；不同時分開查。
 - 先用 `STATS` 看分布，再用 `KEEP` 拉少量明細。
 - `FROM` 之後只能用工具描述列出的指令；不要用 `ENRICH`、`LOOKUP`、`FORK`。

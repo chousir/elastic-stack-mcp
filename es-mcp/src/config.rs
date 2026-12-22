@@ -27,6 +27,13 @@ pub struct AppConfig {
     pub transport: Transport,
     pub es: EsConfig,
     pub catalog: Catalog,
+    pub audit: Option<AuditConfig>,
+}
+
+/// Daily audit files in addition to stderr.
+pub struct AuditConfig {
+    pub dir: PathBuf,
+    pub keep_days: u16,
 }
 
 pub enum Transport {
@@ -598,7 +605,26 @@ impl AppConfig {
             transport,
             es,
             catalog,
+            audit: AuditConfig::from_env()?,
         })
+    }
+}
+
+impl AuditConfig {
+    fn from_env() -> Result<Option<Self>> {
+        let Some(dir) = std::env::var_os("ES_MCP_AUDIT_DIR").filter(|d| !d.is_empty()) else {
+            return Ok(None);
+        };
+        let keep_days: u16 = env_or("ES_MCP_AUDIT_KEEP_DAYS", "90")
+            .trim()
+            .parse()
+            .ok()
+            .filter(|d| (1..=3650).contains(d))
+            .context("ES_MCP_AUDIT_KEEP_DAYS must be an integer from 1 to 3650")?;
+        Ok(Some(Self {
+            dir: PathBuf::from(dir),
+            keep_days,
+        }))
     }
 }
 
